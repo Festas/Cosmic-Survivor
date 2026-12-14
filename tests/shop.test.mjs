@@ -44,7 +44,8 @@ test('shop migration sanitizes corrupt values and owns fresh nested state', () =
   }
   const saved = { purchases: { 'nebula-cache': 3, unknown: 9 } };
   const migrated = createShopState(saved);
-  assert.deepEqual(migrated, { purchases: { 'nebula-cache': 3 } });
+  // unknown (valid) purchase ids are preserved, never dropped
+  assert.deepEqual(migrated, { purchases: { 'nebula-cache': 3, unknown: 9 } });
   migrated.purchases['nebula-cache'] = 5;
   assert.equal(saved.purchases['nebula-cache'], 3);
 });
@@ -53,7 +54,7 @@ test('shard catalogue categories and cosmetic purchases are fixed and atomic', (
   assert.deepEqual(SHOP_CATEGORIES, ['currency_packs', 'permanent_unlocks', 'cosmetics']);
   assert.deepEqual(new Set(SHOP_PRODUCTS.map((product) => product.category)), new Set(SHOP_CATEGORIES));
   const saved = {
-    shards: 150,
+    astralShards: 150,
     ownedEntitlements: [],
     equippedCosmetics: [],
     processedTransactionIds: [],
@@ -67,14 +68,14 @@ test('shard catalogue categories and cosmetic purchases are fixed and atomic', (
 
   const purchase = purchaseWithShards('cosmetic-aurora', 150, saved);
   assert.equal(purchase.ok, true);
-  assert.equal(purchase.shards, 30);
+  assert.equal(purchase.astralShards, 30);
   assert.equal(purchase.astralShards, 30);
   assert.deepEqual(purchase.ownedEntitlements, ['cosmetic:aurora']);
-  assert.deepEqual(purchase.equippedCosmetics, ['aurora']);
-  assert.equal(saved.shards, 150);
+  assert.deepEqual(purchase.equippedCosmetics, { skin: null, trail: 'aurora' });
+  assert.equal(saved.astralShards, 150);
   assert.deepEqual(saved.ownedEntitlements, []);
-  assert.equal(canPurchaseWithShards('cosmetic-aurora', purchase.shards, purchase.state), false);
-  assert.deepEqual(purchaseWithShards('cosmetic-aurora', purchase.shards, purchase.state), {
+  assert.equal(canPurchaseWithShards('cosmetic-aurora', purchase.astralShards, purchase.state), false);
+  assert.deepEqual(purchaseWithShards('cosmetic-aurora', purchase.astralShards, purchase.state), {
     ok: false,
     reason: 'already-owned',
   });
@@ -82,21 +83,21 @@ test('shard catalogue categories and cosmetic purchases are fixed and atomic', (
 
 test('product grants are catalogue-bound and idempotent by transaction id', () => {
   const initial = {
-    shards: 0,
+    astralShards: 0,
     ownedEntitlements: [],
     equippedCosmetics: [],
     processedTransactionIds: [],
   };
   const currencyGrant = applyProductGrant('shard-pack-100', initial, 'tx-currency-1');
   assert.equal(currencyGrant.ok, true);
-  assert.equal(currencyGrant.shards, 100);
+  assert.equal(currencyGrant.astralShards, 100);
   assert.equal(currencyGrant.astralShards, 100);
   assert.deepEqual(currencyGrant.processedTransactionIds, ['tx-currency-1']);
 
   const replay = applyProductGrant('shard-pack-100', currencyGrant.state, 'tx-currency-1');
   assert.equal(replay.ok, true);
   assert.equal(replay.duplicate, true);
-  assert.equal(replay.shards, 100);
+  assert.equal(replay.astralShards, 100);
 
   const unlock = applyProductGrant('unlock-nova', currencyGrant.state, 'tx-unlock-1');
   assert.equal(unlock.ok, true);
@@ -109,7 +110,7 @@ test('product grants are catalogue-bound and idempotent by transaction id', () =
     'tx-currency-1', 'tx-unlock-1', 'tx-unlock-2',
   ]);
   assert.deepEqual(initial, {
-    shards: 0,
+    astralShards: 0,
     ownedEntitlements: [],
     equippedCosmetics: [],
     processedTransactionIds: [],
@@ -149,16 +150,16 @@ test('native billing adapter delegates safely and development mocks stay unverif
     platform: 'native',
     nativeBridge: {
       async init() { calls.push('init'); return { ok: true, available: true }; },
-      async getProducts() { calls.push('products'); return [{ id: 'native-product' }]; },
+      async getProducts() { calls.push('products'); return [{ id: 'com.festasbuilds.cosmicsurvivor.shardcache100', displayPrice: '$0.99' }]; },
       async purchase(id) { calls.push(`purchase:${id}`); return { ok: true, verified: false }; },
       async restorePurchases() { calls.push('restore'); return { ok: true, transactions: [] }; },
     },
   });
   assert.deepEqual(await native.init(), { ok: true, available: true });
-  assert.deepEqual(await native.getProducts(), [{ id: 'native-product' }]);
-  assert.deepEqual(await native.purchase('native-product'), { ok: true, verified: false });
+  assert.equal((await native.getProducts()).find((p) => p.id === 'shard-pack-100').displayPrice, '$0.99');
+  assert.deepEqual(await native.purchase('shard-pack-100'), { ok: true, verified: false, productId: 'shard-pack-100' });
   assert.deepEqual(await native.restorePurchases(), { ok: true, transactions: [] });
-  assert.deepEqual(calls, ['init', 'products', 'purchase:native-product', 'restore']);
+  assert.deepEqual(calls, ['init', 'products', 'purchase:com.festasbuilds.cosmicsurvivor.shardcache100', 'restore']);
 
   assert.ok(!(createBillingProvider({ devMock: true }) instanceof DevelopmentMockBillingProvider));
   const mock = createBillingProvider({ devMock: true, development: true });
@@ -243,14 +244,15 @@ test('platform named haptics and lifecycle events fail gracefully', async () => 
   const platform = createPlatform(env);
   const offBackground = platform.onBackground(() => background++);
   const offForeground = platform.onForeground(() => foreground++);
+  // Lifecycle starts in the foreground: an initial visible state is not an event.
   fire('doc:visibilitychange'); assert.equal(background, 0);
-  assert.equal(foreground, 1);
+  assert.equal(foreground, 0);
   doc.hidden = true;
   fire('doc:visibilitychange'); assert.equal(background, 1);
-  fire('win:pagehide'); assert.equal(background, 2);
-  fire('win:pageshow'); assert.equal(foreground, 2);
+  fire('win:pagehide'); assert.equal(background, 1);
+  fire('win:pageshow'); assert.equal(foreground, 1);
   doc.hidden = false;
-  fire('doc:visibilitychange'); assert.equal(foreground, 3);
+  fire('doc:visibilitychange'); assert.equal(foreground, 1);
   offBackground();
   offForeground();
   assert.ok([...callbacks.values()].every((listeners) => listeners.length === 0));
@@ -288,7 +290,7 @@ test('native haptics and app lifecycle hooks are optional', async () => {
   stopBackground();
   stopForeground();
   await Promise.resolve();
-  assert.equal(removed.length, 2);
+  assert.equal(removed.length, 1);
 });
 
 test('audio safely suspends on background and resumes after foreground', async () => {

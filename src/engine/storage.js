@@ -10,10 +10,14 @@ import {
 import {
   applyProductGrant as grantProduct,
   createShopState, purchaseShopItem, purchaseWithShards,
+  createEquippedCosmetics, cloneJson, equipCosmetic, unequipCosmetic, getEntitlementModifiers,
 } from '../game/shop.js';
+import { ACHIEVEMENT_BY_ID } from '../game/achievements.js';
+import { SHIP_BY_ID, isShipUnlocked as shipUnlocked } from '../game/ships.js';
 
 const KEY = 'cosmic-survivor:v1';
-const SCHEMA_VERSION = 3;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SCHEMA_VERSION = 4;
 
 const DEFAULT = {
   schemaVersion: SCHEMA_VERSION,
@@ -30,14 +34,14 @@ const DEFAULT = {
   ships: ['vanguard'],  // unlocked ship ids (vanguard is always free)
   ship: 'vanguard',     // last-selected ship id
   achievements: [],     // unlocked commendation ids
+  achievementShardsPaid: [], // ids whose one-time Shard bonus was settled (anti double-pay ledger)
   directives: [],       // active challenge-directive ids (carried across runs)
   // ---- Idle layer ("Orbital Station") -----------------------------------
   idle: createIdleState(), // Nebula/Cores economy; see game/idle.js
   shop: createShopState(),
-  shards: 0,
-  astralShards: 0,
+  astralShards: 0,      // canonical premium balance (legacy `shards` is migrated away)
   ownedEntitlements: [],
-  equippedCosmetics: [],
+  equippedCosmetics: { skin: null, trail: null },
   processedTransactionIds: [],
   settings: { muted: false, shake: true, music: true, lang: 'en' },
 };
@@ -57,7 +61,8 @@ function load() {
 
 export function migrateSaveData(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return freshDefault();
-  return {
+  const ownedEntitlements = normalizeStringList(data.ownedEntitlements);
+  const migrated = {
     ...DEFAULT,
     ...data,
     schemaVersion: SCHEMA_VERSION,
@@ -67,10 +72,9 @@ export function migrateSaveData(data) {
     directives: Array.isArray(data.directives) ? [...data.directives] : [],
     idle: mergeIdle(data.idle),
     shop: createShopState(data.shop),
-    shards: normalizeShards(data),
     astralShards: normalizeShards(data),
-    ownedEntitlements: normalizeStringList(data.ownedEntitlements),
-    equippedCosmetics: normalizeStringList(data.equippedCosmetics),
+    ownedEntitlements,
+    equippedCosmetics: createEquippedCosmetics(data.equippedCosmetics, ownedEntitlements),
     processedTransactionIds: normalizeStringList(data.processedTransactionIds),
     settings: {
       ...DEFAULT.settings,
@@ -79,13 +83,100 @@ export function migrateSaveData(data) {
         : {}),
     },
   };
+  delete migrated.shards; // legacy alias: folded into astralShards above
+  // Never silently discard legacy equipped values we could not map (e.g. no matching
+  // entitlement, unknown id): keep them verbatim so nothing is lost and a later
+  // verified restore can re-equip. Legitimate old saves always owned what they equipped.
+  settleCommendationShards(data, migrated);
+  const dropped = droppedEquipped(data.equippedCosmetics, migrated.equippedCosmetics);
+  if (dropped.length) {
+    migrated.legacyEquippedCosmetics = normalizeStringList([
+      ...(Array.isArray(data.legacyEquippedCosmetics) ? data.legacyEquippedCosmetics : []), ...dropped,
+    ]);
+  }
+  return migrated;
+}
+
+// ---- Save codes (backup / transfer) --------------------------------------
+// A save code is a COMPLETE, lossless backup: progress, Shards, purchases,
+// entitlements and the processed-transaction ledger all travel with it, so a
+// device change restores everything (incl. one-time grants like the Founder
+// bonus, which stay "already processed" and are never paid twice).
+// SECURITY NOTE: FNV-1a is a non-cryptographic checksum. It detects typos and
+// truncation only; anyone can edit a code and recompute it. It is NOT
+// authentication. Real purchase verification must happen server/store side.
+// Format: "CSV1.<base64url(JSON)>.<fnv1a-32 hex of the JSON>". Pure: no DOM,
+// no storage access. The checksum detects corruption/typos only — it is NOT a
+// security boundary (see the SECURITY NOTE above).
+const SAVE_CODE_PREFIX = 'CSV1';
+
+export function fnv1a(str) {
+  let h = 0x811c9dc5;
+  // Standard FNV-1a operates on bytes: hash the UTF-8 encoding of the string.
+  const bytes = new TextEncoder().encode(str);
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function toB64Url(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromB64Url(b64) {
+  const std = b64.replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(std + '==='.slice((std.length + 3) % 4));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
+export function exportSaveCode(data) {
+  const json = JSON.stringify(migrateSaveData(data));
+  return `${SAVE_CODE_PREFIX}.${toB64Url(json)}.${fnv1a(json).toString(16).padStart(8, '0')}`;
+}
+
+// Validates and migrates a save code without touching any existing data.
+// Returns { ok:true, data } or { ok:false, reason }. Unknown fields survive.
+export function importSaveCode(code) {
+  if (typeof code !== 'string') return { ok: false, reason: 'invalid-format' };
+  const parts = code.trim().split('.');
+  if (parts.length !== 3 || parts[0] !== SAVE_CODE_PREFIX || !/^[A-Za-z0-9_-]+$/.test(parts[1])) {
+    return { ok: false, reason: 'invalid-format' };
+  }
+  let json;
+  try { json = fromB64Url(parts[1]); } catch { return { ok: false, reason: 'invalid-format' }; }
+  if (fnv1a(json).toString(16).padStart(8, '0') !== parts[2].toLowerCase()) {
+    return { ok: false, reason: 'checksum-mismatch' };
+  }
+  let parsed;
+  try { parsed = JSON.parse(json); } catch { return { ok: false, reason: 'invalid-json' }; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'invalid-schema' };
+  }
+  if (parsed.schemaVersion !== undefined &&
+      (!Number.isInteger(parsed.schemaVersion) || parsed.schemaVersion < 0 ||
+       parsed.schemaVersion > SCHEMA_VERSION)) {
+    return { ok: false, reason: 'unsupported-version' };
+  }
+  return { ok: true, data: migrateSaveData(parsed) };
 }
 
 // Merge a persisted idle blob onto a pristine state so new fields (added in
 // later versions) always exist and nested maps are fresh, non-shared objects.
 function mergeIdle(saved) {
   const base = createIdleState();
-  if (!saved || typeof saved !== 'object') return base;
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return base;
+  // Carry over unknown (future/foreign) idle fields verbatim; known ones are
+  // normalised below.
+  for (const [k, v] of Object.entries(saved)) {
+    if (!Object.hasOwn(base, k) && !UNSAFE_KEYS.has(k)) base[k] = cloneJson(v);
+  }
   base.nebula = Math.max(0, +saved.nebula || 0);
   base.lifetimeNebula = Math.max(0, +saved.lifetimeNebula || 0);
   base.cores = Math.max(0, +saved.cores || 0);
@@ -97,20 +188,31 @@ function mergeIdle(saved) {
       const n = Math.max(0, Math.floor(+saved.generators[id] || 0));
       if (n > 0) base.generators[id] = n;
     }
+    keepUnknownIds(base.generators, saved.generators, GENERATOR_BY_ID);
   }
   if (saved.special && typeof saved.special === 'object') {
     for (const id in SPECIAL_BY_ID) {
       const n = Math.max(0, Math.floor(+saved.special[id] || 0));
       if (n > 0) base.special[id] = Math.min(n, SPECIAL_BY_ID[id].max);
     }
+    keepUnknownIds(base.special, saved.special, SPECIAL_BY_ID);
   }
   if (saved.prestige && typeof saved.prestige === 'object') {
     for (const id in PRESTIGE_BY_ID) {
       const n = Math.max(0, Math.floor(+saved.prestige[id] || 0));
       if (n > 0) base.prestige[id] = Math.min(n, PRESTIGE_BY_ID[id].max);
     }
+    keepUnknownIds(base.prestige, saved.prestige, PRESTIGE_BY_ID);
   }
   return base;
+}
+
+// Preserve entries whose id this build does not know (e.g. written by a newer
+// version) instead of dropping them.
+function keepUnknownIds(target, source, known) {
+  for (const [id, v] of Object.entries(source)) {
+    if (!Object.hasOwn(known, id) && !UNSAFE_KEYS.has(id)) target[id] = cloneJson(v);
+  }
 }
 
 // A pristine copy of DEFAULT with fresh (non-shared) object/array fields.
@@ -120,16 +222,39 @@ function freshDefault() {
     meta: {},
     ships: ['vanguard'],
     achievements: [],
+    achievementShardsPaid: [],
     directives: [],
     idle: createIdleState(),
     shop: createShopState(),
-    shards: 0,
     astralShards: 0,
     ownedEntitlements: [],
-    equippedCosmetics: [],
+    equippedCosmetics: { skin: null, trail: null },
     processedTransactionIds: [],
     settings: { ...DEFAULT.settings },
   };
+}
+
+// One-time back-payment of commendation Shard bonuses for saves written before the
+// ledger existed (no `achievementShardsPaid` array). Runs inside the migration, so
+// load() persists it together with the schema bump; afterwards every id is in the
+// ledger and can never be paid again. New unlocks are ledgered atomically (see
+// Store.unlockAchievement).
+function settleCommendationShards(raw, migrated) {
+  if (Array.isArray(raw.achievementShardsPaid)) {
+    migrated.achievementShardsPaid = normalizeStringList(raw.achievementShardsPaid);
+    return;
+  }
+  let bonus = 0;
+  for (const id of migrated.achievements) bonus += ACHIEVEMENT_BY_ID[id]?.shards || 0;
+  if (bonus > 0 && Number.isSafeInteger(migrated.astralShards + bonus)) migrated.astralShards += bonus;
+  migrated.achievementShardsPaid = normalizeStringList(migrated.achievements);
+}
+
+function droppedEquipped(raw, kept) {
+  const keptIds = new Set(Object.values(kept));
+  const entries = Array.isArray(raw) ? raw
+    : raw && typeof raw === 'object' ? Object.values(raw) : [];
+  return entries.filter((e) => typeof e === 'string' && e.trim() && !keptIds.has(e));
 }
 
 function normalizeStringList(value) {
@@ -153,7 +278,6 @@ function normalizeShards(data) {
 
 function grantState(data) {
   return {
-    shards: data.shards,
     astralShards: data.astralShards,
     ownedEntitlements: data.ownedEntitlements,
     equippedCosmetics: data.equippedCosmetics,
@@ -162,8 +286,8 @@ function grantState(data) {
 }
 
 function applyGrantState(data, state) {
-  data.shards = Number.isSafeInteger(state.astralShards) ? state.astralShards : state.shards;
-  data.astralShards = data.shards;
+  data.astralShards = state.astralShards;
+  delete data.shards;
   data.ownedEntitlements = state.ownedEntitlements;
   data.equippedCosmetics = state.equippedCosmetics;
   data.processedTransactionIds = state.processedTransactionIds;
@@ -182,6 +306,22 @@ export const Store = {
   get() { return this.data; },
   save() { save(this.data); },
   reload() { this.data = load(); return this.data; },
+
+  exportSaveCode() { return exportSaveCode(this.data); },
+  // Replaces the whole save only after full validation; failure leaves data untouched.
+  importSaveCode(code) {
+    const result = importSaveCode(code);
+    if (!result.ok) return result;
+    // Persist first: a quota/privacy-mode failure must keep the old save intact
+    // and be reported, instead of claiming success for an unsaved restore.
+    try {
+      localStorage.setItem(KEY, JSON.stringify(result.data));
+    } catch {
+      return { ok: false, reason: 'storage-failed' };
+    }
+    this.data = result.data;
+    return { ok: true };
+  },
 
   buyShopItem(id) {
     const result = purchaseShopItem(id, this.data.stardust, this.data.shop);
@@ -212,17 +352,36 @@ export const Store = {
 
   // Apply a fixed catalogue grant once for a trusted transaction identifier.
   // This method does not verify receipts or make platform purchases.
-  applyProductGrant(id, transactionId) {
-    const result = grantProduct(id, grantState(this.data), transactionId);
+  applyProductGrant(id, transactionId, options) {
+    const result = grantProduct(id, grantState(this.data), transactionId, options);
     if (!result.ok) return result;
     applyGrantState(this.data, result.state);
     this.save();
     return result;
   },
 
-  processProductTransaction(id, transactionId) {
-    return this.applyProductGrant(id, transactionId);
+  processProductTransaction(id, transactionId, options) {
+    return this.applyProductGrant(id, transactionId, options);
   },
+
+  equipCosmetic(id) {
+    const r = equipCosmetic(grantState(this.data), id);
+    if (!r.ok) return r;
+    this.data.equippedCosmetics = r.equippedCosmetics;
+    this.save();
+    return r;
+  },
+  unequipCosmetic(slotOrId) {
+    const r = unequipCosmetic(grantState(this.data), slotOrId);
+    if (!r.ok) return r;
+    this.data.equippedCosmetics = r.equippedCosmetics;
+    this.save();
+    return r;
+  },
+  getEquippedCosmetics() {
+    return createEquippedCosmetics(this.data.equippedCosmetics, this.data.ownedEntitlements);
+  },
+  getEntitlementModifiers() { return getEntitlementModifiers(this.data.ownedEntitlements); },
 
   getSettings() { return this.data.settings; },
   setSetting(key, value) {
@@ -232,7 +391,7 @@ export const Store = {
 
   // ---- Meta-progression --------------------------------------------------
   get stardust() { return this.data.stardust || 0; },
-  get shards() { return this.data.shards || 0; },
+  get shards() { return this.data.astralShards || 0; },
   get astralShards() { return this.data.astralShards || 0; },
   getMeta() { return this.data.meta || (this.data.meta = {}); },
   getMetaLevel(id) { return this.getMeta()[id] || 0; },
@@ -249,7 +408,6 @@ export const Store = {
     const n = Math.max(0, Math.floor(amount || 0));
     if (!Number.isSafeInteger(n) || !Number.isSafeInteger(this.data.astralShards + n)) return false;
     this.data.astralShards += n;
-    this.data.shards = this.data.astralShards;
     this.save();
     return this.data.astralShards;
   },
@@ -267,12 +425,20 @@ export const Store = {
   },
 
   // ---- Ships -------------------------------------------------------------
-  isShipUnlocked(id) { return (this.data.ships || []).includes(id); },
-  getSelectedShip() { return this.data.ship || 'vanguard'; },
+  isShipUnlocked(id) {
+    const ship = SHIP_BY_ID[id];
+    if (ship) return shipUnlocked(ship, this.data.ships || [], this.data.ownedEntitlements || []);
+    return (this.data.ships || []).includes(id);
+  },
+  getSelectedShip() {
+    const id = this.data.ship || 'vanguard';
+    return !SHIP_BY_ID[id] || this.isShipUnlocked(id) ? id : 'vanguard';
+  },
   selectShip(id) { this.data.ship = id; this.save(); },
 
   // Spend Stardust to permanently unlock a ship. Returns true on success.
   unlockShip(id, cost) {
+    if (SHIP_BY_ID[id]?.entitlement) return this.isShipUnlocked(id); // never buyable with Stardust
     if (this.isShipUnlocked(id)) return true;
     if ((this.data.stardust || 0) < cost) return false;
     this.data.stardust -= cost;
@@ -303,10 +469,21 @@ export const Store = {
   isAchievementUnlocked(id) { return this.getAchievements().includes(id); },
 
   // Unlock a commendation (idempotent). Returns true only if it was newly added.
-  unlockAchievement(id) {
+  // `shards` (optional) is a one-time Astral Shard bonus, credited in the same
+  // save as the unlock so it can never be paid twice or without the unlock.
+  unlockAchievement(id, shards = 0) {
     const list = this.getAchievements();
     if (list.includes(id)) return false;
     list.push(id);
+    const bonus = Number.isSafeInteger(shards) && shards > 0 ? shards : 0;
+    // Unlock, Shard credit and ledger entry are committed in ONE save.
+    if (!Array.isArray(this.data.achievementShardsPaid)) this.data.achievementShardsPaid = [];
+    if (!this.data.achievementShardsPaid.includes(id)) {
+      this.data.achievementShardsPaid.push(id);
+      if (bonus && Number.isSafeInteger((this.data.astralShards || 0) + bonus)) {
+        this.data.astralShards = (this.data.astralShards || 0) + bonus;
+      }
+    }
     this.save();
     return true;
   },

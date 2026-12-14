@@ -71,6 +71,7 @@
           <div class="stardust-pill" title="Stardust — earn it in runs, spend it in the Hangar" data-i18n-title="start.stardustTitle">✦ <b id="start-stardust">0</b> <span data-i18n="word.stardust">Stardust</span></div>
           <div class="nebula-pill" role="button" tabindex="0" title="Open your Orbital Station — produces Nebula even while away" data-i18n-title="start.nebulaTitle" id="start-nebula-pill">⬡ <b id="start-nebula">0</b> <span class="nb-rate" id="start-nebula-rate"></span></div>
         </div>
+        <div id="start-badges" class="badge-row" aria-live="polite"></div>
         <h1 class="title">COSMIC SURVIVOR</h1>
         <p class="tagline" data-i18n="start.tagline">Hold the line against the alien swarm. Stack weapons. Evolve. Overdrive.</p>
         <div class="features">
@@ -122,6 +123,7 @@
           <div class="stardust-pill big">✦ <b id="hangar-stardust">0</b> <span data-i18n="word.stardust">Stardust</span></div>
           <div class="shard-pill big">✧ <b id="hangar-shards">0</b> <span>Shards</span></div>
         </div>
+        <div id="hangar-badges" class="badge-row"></div>
         <div class="pilot-record" id="pilot-record">
           <div class="rec"><span class="rec-k" data-i18n="rec.runs">Runs</span><b id="rec-runs">0</b></div>
           <div class="rec"><span class="rec-k" data-i18n="rec.best">Best</span><b id="rec-best">0</b></div>
@@ -141,6 +143,16 @@
         <div id="hangar-shop" class="hangar-body meta-grid hidden" aria-live="polite"></div>
         <div id="hangar-directives" class="hangar-body directive-grid hidden"></div>
         <div id="hangar-codex" class="hangar-body codex-grid hidden"></div>
+        <details id="backup-panel" class="backup-panel">
+          <summary data-i18n="backup.title">Backup &amp; Restore</summary>
+          <p class="meta-desc" data-i18n="backup.note">The code contains your entire save.</p>
+          <textarea id="backup-code" class="backup-code" rows="3" spellcheck="false" autocomplete="off" aria-label="Save code" placeholder="Paste a save code here" data-i18n-ph="backup.placeholder"></textarea>
+          <div class="backup-actions">
+            <button id="backup-export" type="button" class="btn btn-ghost btn-sm" data-i18n="backup.export">⬆ EXPORT SAVE</button>
+            <button id="backup-import" type="button" class="btn btn-ghost btn-sm" data-i18n="backup.import">⬇ IMPORT SAVE</button>
+          </div>
+          <p id="backup-status" class="shop-status meta-desc" role="status" aria-live="polite"></p>
+        </details>
         <button id="hangar-close" class="btn" data-i18n="hangar.done">✔ DONE</button>
       </div>
     </div>
@@ -222,6 +234,7 @@
         <div id="go-newbest" class="newbest hidden" data-i18n="go.newbest">★ NEW BEST ★</div>
         <div id="go-score" class="go-score">0</div>
         <div id="go-stardust" class="go-stardust">✦ +0 Stardust</div>
+        <div id="go-boost" class="go-nebula hidden"></div>
         <div id="go-nebula" class="go-nebula hidden">⬡ +0 Nebula</div>
         <div id="go-commends" class="go-commends hidden"></div>
         <div id="go-stats" class="run-stats"></div>

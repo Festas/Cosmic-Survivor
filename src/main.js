@@ -12,9 +12,12 @@ import {
   getLang, setLang, onLangChange, detectLang, LANGUAGES,
 } from './engine/i18n.js';
 import { weaponDef } from './game/weapons.js';
-import { SHIPS, shipById, DEFAULT_SHIP_ID } from './game/ships.js';
+import { SHIPS, EARNABLE_SHIPS, shipById, DEFAULT_SHIP_ID } from './game/ships.js';
 import { META_UPGRADES, metaCost } from './game/meta.js';
-import { SHOP_ITEMS, SHOP_PRODUCTS } from './game/shop.js';
+import {
+  SHOP_ITEMS, SHOP_PRODUCTS, SHOP_SECTIONS, shopSectionOf,
+  purchaseGrantFrom, restoreGrantsFrom, resolveLegalUrls,
+} from './game/shop.js';
 import {
   GENERATORS, generatorCost, generatorBulkCost, maxAffordable, baseRate, totalRate,
   prestigeGain, prestigeMultiplier, mainBoostMultiplier, PRESTIGE_BASE,
@@ -185,7 +188,7 @@ onLangChange(() => applyLanguage());
 // ------------------------------------------------------------- hangar / ships
 // Ships the player actually owns (free ships are always available).
 function ownedShips() {
-  return SHIPS.filter((s) => s.unlockCost === 0 || store.isShipUnlocked(s.id));
+  return SHIPS.filter((s) => store.isShipUnlocked(s.id));
 }
 
 let pickIndex = 0;
@@ -222,6 +225,7 @@ function cycleShip(dir) {
 function refreshStart() {
   $('start-stardust').textContent = formatNumber(store.stardust);
   updateStartNebula();
+  renderBadges();
   updateShipPick();
   updateStartDirectives();
 }
@@ -267,6 +271,7 @@ function setHangarTab(tab) {
 function renderHangar() {
   $('hangar-stardust').textContent = formatNumber(store.stardust);
   $('hangar-shards').textContent = formatNumber(store.shards);
+  renderBadges();
   renderPilotRecord();
   renderShips();
   renderMeta();
@@ -276,111 +281,194 @@ function renderHangar() {
   setHangarTab(hangarTab);
 }
 
+// ---- Shop UI ----------------------------------------------------------------
+// Prices from the store (displayPrice) are cached after billing.init/getProducts.
+const shopUi = { prices: {}, status: '', busy: false, loaded: false };
+
+function legalUrls() {
+  return resolveLegalUrls(globalThis.COSMIC_CONFIG?.legalUrls);
+}
+
+// Neutral status text for a non-successful billing result (cancel/pending are not errors).
+function billingStatusText(result) {
+  const reason = result?.reason || result?.status;
+  if (reason === 'cancelled') return t('shop.status.cancelled');
+  if (reason === 'pending') return t('shop.status.pending');
+  if (reason === 'coming_soon') return t('shop.status.coming_soon');
+  if (reason === 'purchase-in-progress') return t('shop.status.inProgress');
+  return t('shop.status.unavailable');
+}
+
+async function loadShopPrices() {
+  if (shopUi.loaded) return;
+  shopUi.loaded = true;
+  try {
+    await platform.billing.init?.();
+    const products = await platform.billing.getProducts?.();
+    for (const p of Array.isArray(products) ? products : []) {
+      if (p?.id && typeof p.displayPrice === 'string') shopUi.prices[p.id] = p.displayPrice;
+    }
+  } catch { /* prices are optional */ }
+  if (!$('hangar').classList.contains('hidden')) renderShop();
+}
+
+// Only an explicit verified === true transaction grants anything (never mock data).
+function grantFromPurchase(result) {
+  const grant = purchaseGrantFrom(result);
+  return grant ? store.applyProductGrant(grant.productId, grant.transactionId) : null;
+}
+
+async function buyWithStore(product) {
+  if (shopUi.busy) { shopUi.status = t('shop.status.inProgress'); renderShop(); return; }
+  shopUi.busy = true;
+  renderShop();
+  let result;
+  try { result = await platform.billing.purchase(product.id); } catch { result = { ok: false }; }
+  shopUi.busy = false;
+  const granted = grantFromPurchase(result);
+  if (granted?.ok) {
+    platform.haptic('medium');
+    shopUi.status = t('shop.status.purchased', { name: t(`shop.product.${product.id}.name`) });
+    if (granted.granted?.astralShards && product.entitlement) {
+      shopUi.status += ' · ' + t('shop.status.bonus', { n: formatNumber(granted.granted.astralShards) });
+    }
+    refreshStart();
+  } else {
+    shopUi.status = billingStatusText(result);
+  }
+  renderHangar();
+}
+
+async function restoreFromStore() {
+  shopUi.status = t('shop.restoring');
+  renderShop();
+  let result;
+  try { result = await platform.billing.restorePurchases(); } catch { result = { ok: false }; }
+  if (!result?.ok) { shopUi.status = billingStatusText(result); renderShop(); return; }
+  let restored = 0;
+  for (const tx of restoreGrantsFrom(result)) {
+    // restore:true re-establishes ownership but never repeats one-time bonuses.
+    const g = store.applyProductGrant(tx.productId, tx.transactionId, { restore: true });
+    if (g.ok && !g.duplicate) restored++;
+  }
+  shopUi.status = restored ? t('shop.status.restoreDone', { n: restored }) : t('shop.restoreNone');
+  renderHangar();
+  refreshStart();
+}
+
+function shopButton(label, { disabled = false, onClick, aria } = {}) {
+  const b = document.createElement('button');
+  b.className = 'btn btn-sm';
+  b.textContent = label;
+  b.disabled = disabled;
+  if (aria) b.setAttribute('aria-label', aria);
+  if (onClick) b.addEventListener('click', onClick);
+  return b;
+}
+
+function productCard(product) {
+  const data = store.get();
+  const section = shopSectionOf(product);
+  const name = t(`shop.product.${product.id}.name`);
+  const owned = !!product.entitlement && data.ownedEntitlements.includes(product.entitlement);
+  const card = document.createElement('article');
+  card.className = 'shop-product-card';
+  const heading = document.createElement('h4');
+  heading.textContent = name;
+  const detail = document.createElement('p');
+  detail.textContent = t(`shop.product.${product.id}.desc`);
+  card.append(heading, detail);
+
+  let action;
+  if (section === 'cosmetics' && owned) {
+    const equipped = store.getEquippedCosmetics()[product.slot] === product.cosmetic;
+    action = shopButton(equipped ? t('shop.equipped') : t('shop.equip'), {
+      aria: `${name}: ${equipped ? t('shop.unequip') : t('shop.equip')}`,
+      onClick: () => {
+        if (equipped) store.unequipCosmetic(product.slot); else store.equipCosmetic(product.cosmetic);
+        audio.play('ui');
+        renderHangar();
+      },
+    });
+    if (equipped) action.classList.add('btn-ghost');
+  } else if (owned) {
+    action = shopButton(t('shop.owned'), { disabled: true });
+  } else if (Number.isSafeInteger(product.shardCost)) {
+    action = shopButton(t('shop.buyShards', { cost: formatNumber(product.shardCost) }), {
+      disabled: store.astralShards < product.shardCost,
+      onClick: () => {
+        const r = store.buyWithShards(product.id);
+        shopUi.status = r.ok ? t('shop.status.shardsBought', { name }) : t('shop.status.needShards');
+        if (r.ok) { platform.haptic('medium'); refreshStart(); }
+        renderHangar();
+      },
+    });
+  } else if (platform.billing.available === true && shopUi.prices[product.id]) {
+    const price = shopUi.prices[product.id];
+    action = shopButton(t('shop.buyPrice', { price }), {
+      disabled: shopUi.busy,
+      onClick: () => buyWithStore(product),
+    });
+  } else {
+    card.classList.add('shop-coming-soon');
+    action = shopButton(t('shop.comingSoon'), { disabled: true, aria: `${name}: ${t('shop.comingSoon')}` });
+  }
+  card.append(action);
+  return card;
+}
+
 function renderShop() {
   const wrap = $('hangar-shop');
   wrap.replaceChildren();
   const balance = document.createElement('div');
   balance.className = 'shop-balance';
   balance.setAttribute('aria-live', 'polite');
-  balance.textContent = `✧ ${formatNumber(store.shards)} Shards`;
+  balance.textContent = t('shop.balance', { n: formatNumber(store.astralShards) });
   wrap.append(balance);
 
-  for (const productCategory of ['permanent_unlocks', 'cosmetics']) {
+  for (const key of SHOP_SECTIONS) {
+    const products = SHOP_PRODUCTS.filter((p) => shopSectionOf(p) === key);
+    if (!products.length) continue;
     const section = document.createElement('section');
     section.className = 'shop-section';
     const title = document.createElement('h3');
     title.className = 'shop-section-title';
-    title.textContent = productCategory === 'cosmetics'
-      ? 'Cosmetics · Shards'
-      : 'Permanent unlocks';
+    title.textContent = t(`shop.section.${key}`);
     section.append(title);
-    for (const product of SHOP_PRODUCTS.filter((item) => item.category === productCategory)) {
-      const card = document.createElement('article');
-      card.className = 'shop-product-card';
-      const heading = document.createElement('h4');
-      heading.textContent = product.name;
-      const category = document.createElement('span');
-      category.className = 'shop-category';
-      category.textContent = productCategory === 'cosmetics' ? 'COSMETIC' : 'PERMANENT UNLOCK';
-      const detail = document.createElement('p');
-      detail.textContent = product.description;
-      const action = document.createElement('button');
-      action.className = 'btn btn-sm';
-      const owned = store.get().ownedEntitlements.includes(product.entitlement);
-      if (Number.isSafeInteger(product.shardCost)) {
-        action.textContent = owned ? 'OWNED' : `✧ ${formatNumber(product.shardCost)} Shards`;
-        action.disabled = owned || store.shards < product.shardCost;
-        action.addEventListener('click', () => {
-          const result = store.buyWithShards(product.id);
-          if (result.ok) {
-            platform.haptic('medium');
-            renderHangar();
-            refreshStart();
-          }
-        });
-      } else {
-        card.classList.add('shop-coming-soon');
-        action.textContent = owned ? 'OWNED' : 'Coming Soon';
-        action.disabled = true;
-      }
-      card.append(category, heading, detail, action);
-      section.append(card);
-    }
+    for (const product of products) section.append(productCard(product));
     wrap.append(section);
   }
 
-  const iapSection = document.createElement('section');
-  iapSection.className = 'shop-section';
-  const iapTitle = document.createElement('h3');
-  iapTitle.className = 'shop-section-title';
-  iapTitle.textContent = 'Shard packs';
-  iapSection.append(iapTitle);
-  for (const product of SHOP_PRODUCTS.filter((item) => item.category === 'currency_packs')) {
-    const card = document.createElement('article');
-    card.className = 'shop-product-card shop-coming-soon';
-    const badge = document.createElement('span');
-    badge.className = 'shop-category';
-    badge.textContent = 'COMING SOON';
-    const heading = document.createElement('h4');
-    heading.textContent = product.name;
-    const detail = document.createElement('p');
-    detail.textContent = `${formatNumber(product.grant.astralShards ?? product.grant.shards)} Shards · In-app purchases are not available yet.`;
-    const action = document.createElement('button');
-    action.className = 'btn btn-sm';
-    action.textContent = 'Coming Soon';
-    action.disabled = true;
-    action.setAttribute('aria-label', `${product.name}: coming soon`);
-    card.append(badge, heading, detail, action);
-    iapSection.append(card);
-  }
-  wrap.append(iapSection);
-
-  const restore = document.createElement('button');
-  restore.className = 'btn btn-ghost btn-sm shop-restore';
-  restore.textContent = 'Restore Purchases';
-  restore.addEventListener('click', async () => {
-    const status = wrap.querySelector('.shop-status');
-    status.textContent = 'Checking purchases…';
-    const result = await platform.billing.restorePurchases();
-    status.textContent = result?.ok
-      ? 'No purchases to restore.'
-      : 'Restore purchases: coming soon.';
-  });
+  const restore = shopButton(t('shop.restore'), { disabled: shopUi.busy, onClick: restoreFromStore });
+  restore.classList.add('btn-ghost', 'shop-restore');
   wrap.append(restore);
   const status = document.createElement('p');
   status.className = 'shop-status meta-desc';
   status.setAttribute('aria-live', 'polite');
-  status.textContent = '';
+  status.textContent = shopUi.status;
   wrap.append(status);
 
+  // Legal links open through the platform (configurable via COSMIC_CONFIG.legalUrls).
   const legal = document.createElement('p');
   legal.className = 'shop-legal meta-desc';
-  legal.textContent = t('shop.legal');
+  const urls = legalUrls();
+  for (const key of ['imprint', 'privacy', 'terms']) {
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'link-btn';
+    link.textContent = t(`shop.link.${key}`);
+    link.addEventListener('click', () => {
+      const url = urls[key];
+      const ok = typeof url === 'string' && url && platform.openExternalUrl(url) !== false;
+      if (!ok) { shopUi.status = t('shop.link.unavailable'); renderShop(); }
+    });
+    legal.append(link);
+  }
   wrap.append(legal);
 
   const divider = document.createElement('h3');
   divider.className = 'shop-section-title';
-  divider.textContent = 'Nebula exchange · Stardust';
+  divider.textContent = t('shop.section.exchange');
   wrap.append(divider);
   for (const item of SHOP_ITEMS) {
     const row = document.createElement('div');
@@ -412,6 +500,59 @@ function renderShop() {
   note.className = 'meta-desc';
   note.textContent = t('shop.notice');
   wrap.append(note);
+  loadShopPrices();
+}
+
+// Founder / Supporter badges and the active booster, shown on Start and in the Hangar.
+function renderBadges() {
+  const m = store.getEntitlementModifiers();
+  const items = [];
+  if (m.hasFounderBadge) items.push(['founder', t('shop.badge.founder')]);
+  if (m.hasSupporterBadge) items.push(['supporter', t('shop.badge.supporter')]);
+  if (m.stardustMultiplier > 1) items.push(['booster', t('shop.badge.booster')]);
+  for (const id of ['start-badges', 'hangar-badges']) {
+    const el = $(id);
+    if (!el) continue;
+    el.replaceChildren(...items.map(([k, label]) => {
+      const span = document.createElement('span');
+      span.className = `badge badge-${k}`;
+      span.textContent = label;
+      return span;
+    }));
+  }
+}
+
+// ---- Backup / restore (full save code; see engine/storage.js for the contract) ----
+function wireBackup() {
+  const box = $('backup-code');
+  const status = $('backup-status');
+  if (!box || !status) return;
+  const say = (msg) => { status.textContent = msg; };
+  $('backup-export').addEventListener('click', async () => {
+    const code = store.exportSaveCode();
+    box.value = code;
+    try {
+      await navigator.clipboard.writeText(code);
+      say(t('backup.copied'));
+    } catch {
+      box.focus(); box.select?.();
+      say(t('backup.copyFailed'));
+    }
+  });
+  $('backup-import').addEventListener('click', () => {
+    const code = box.value.trim();
+    if (!code) { say(t('backup.empty')); return; }
+    if (!window.confirm(t('backup.confirm'))) return;
+    const result = store.importSaveCode(code);
+    if (!result.ok) { say(t(`backup.error.${result.reason}`)); return; }
+    box.value = '';
+    // Restored save may carry another language / ship; re-sync the UI.
+    setLang(store.getSettings().lang);
+    shopUi.status = '';
+    refreshStart();
+    renderHangar();
+    say(t('backup.success'));
+  });
 }
 
 // Lifetime "pilot record" — surfaces the persisted career stats so progression
@@ -430,7 +571,7 @@ function renderShips() {
   const selId = store.getSelectedShip();
   wrap.innerHTML = '';
   for (const ship of SHIPS) {
-    const unlocked = ship.unlockCost === 0 || store.isShipUnlocked(ship.id);
+    const unlocked = store.isShipUnlocked(ship.id);
     const selected = selId === ship.id;
     const def = weaponDef(ship.weapon);
     const card = document.createElement('div');
@@ -439,7 +580,9 @@ function renderShips() {
     let action;
     if (selected) action = `<div class="ship-badge">${t('ship.selected')}</div>`;
     else if (unlocked) action = `<button class="btn btn-sm ship-select">${t('ship.select')}</button>`;
-    else {
+    else if (ship.entitlement) {
+      action = `<div class="ship-locked-note">${t('ship.locked.' + ship.id)}</div><button class="btn btn-sm ship-shop">${t('ship.goShop')}</button>`;
+    } else {
       const afford = store.stardust >= ship.unlockCost;
       action = `<button class="btn btn-sm ship-unlock"${afford ? '' : ' disabled'}>${t('ship.unlock', { cost: formatNumber(ship.unlockCost) })}</button>`;
     }
@@ -451,6 +594,8 @@ function renderShips() {
       <div class="ship-action">${action}</div>`;
     const selectBtn = card.querySelector('.ship-select');
     const unlockBtn = card.querySelector('.ship-unlock');
+    const shopBtn = card.querySelector('.ship-shop');
+    if (shopBtn) shopBtn.addEventListener('click', () => { audio.play('ui'); setHangarTab('shop'); });
     if (selectBtn) selectBtn.addEventListener('click', () => { store.selectShip(ship.id); audio.play('ui'); renderHangar(); });
     if (unlockBtn) unlockBtn.addEventListener('click', () => {
       if (store.unlockShip(ship.id, ship.unlockCost)) { store.selectShip(ship.id); audio.play('levelup'); renderHangar(); }
@@ -997,7 +1142,7 @@ function renderCodex() {
         <div class="cx-name">${dName('achievements', a)}</div>
         <div class="cx-desc">${dDesc('achievements', a)}</div>
       </div>
-      <div class="cx-reward">✦ ${a.reward}</div>`;
+      <div class="cx-reward">✦ ${a.reward}${a.shards ? ` · ✧ ${a.shards}` : ''}</div>`;
     wrap.appendChild(cell);
   }
 }
@@ -1031,6 +1176,8 @@ function startRun() {
     directives: store.getDirectives().slice(),
     idleSpecial: store.getIdle().special,
     idleNebulaMul: computePerks(store.getIdle().prestige).nebulaRunMul,
+    cosmetics: store.getEquippedCosmetics(),
+    stardustBoost: store.getEntitlementModifiers().stardustMultiplier,
   });
   bindWorld();
   resize();
@@ -1154,11 +1301,18 @@ function showGameOver(summary) {
     goNeb.classList.toggle('hidden', neb <= 0);
   }
 
+  const goBoost = $('go-boost');
+  if (goBoost) {
+    const boosted = (summary.stardustBoost || 1) > 1 && earned > 0;
+    goBoost.textContent = boosted ? t('go.boost', { mult: summary.stardustBoost, base: formatNumber(summary.stardustBase || 0) }) : '';
+    goBoost.classList.toggle('hidden', !boosted);
+  }
+
   const gc = $('go-commends');
   if (gc) {
     if (newCommends.length) {
       gc.innerHTML = newCommends.map((a) =>
-        `<div class="commend"><span class="c-ico">${a.icon}</span><span class="c-name">${dName('achievements', a)}</span><span class="c-rew">✦ +${a.reward}</span></div>`).join('');
+        `<div class="commend"><span class="c-ico">${a.icon}</span><span class="c-name">${dName('achievements', a)}</span><span class="c-rew">✦ +${a.reward}${a.shards ? ` · ✧ +${a.shards}` : ''}</span></div>`).join('');
       gc.classList.remove('hidden');
     } else {
       gc.innerHTML = '';
@@ -1189,7 +1343,8 @@ function buildAchievementCtx(summary) {
     // lifetime / career metrics
     runs: d.runs || 0, totalKills: d.totalKills || 0,
     bossKillsTotal: d.bossKillsTotal || 0,
-    shipsUnlocked: ownedShips().length, shipsTotal: SHIPS.length,
+    // Paid-only ships (Nova) never count toward "unlock every starfighter".
+    shipsUnlocked: ownedShips().filter((sh) => !sh.entitlement).length, shipsTotal: EARNABLE_SHIPS.length,
   };
 }
 
@@ -1200,12 +1355,16 @@ function awardCommendations(summary) {
   const fresh = evaluateAchievements(store.getAchievements(), buildAchievementCtx(summary));
   if (!fresh.length) return [];
   let bounty = 0;
-  for (const a of fresh) if (store.unlockAchievement(a.id)) bounty += a.reward || 0;
+  const newlyUnlocked = [];
+  // unlockAchievement credits the one-time Shard bonus atomically with the unlock.
+  for (const a of fresh) if (store.unlockAchievement(a.id, a.shards || 0)) { bounty += a.reward || 0; newlyUnlocked.push(a); }
   if (bounty > 0) { store.addStardust(bounty); audio.play('levelup'); }
-  for (const a of fresh) {
-    showToast(`<span class="t-ico">${a.icon}</span><div class="t-body"><b>${dName('achievements', a)}</b><span>${t('toast.commendation', { reward: a.reward })}</span></div>`);
+  for (const a of newlyUnlocked) {
+    const msg = a.shards ? t('toast.commendationShards', { reward: a.reward, shards: a.shards })
+      : t('toast.commendation', { reward: a.reward });
+    showToast(`<span class="t-ico">${a.icon}</span><div class="t-body"><b>${dName('achievements', a)}</b><span>${msg}</span></div>`);
   }
-  return fresh;
+  return newlyUnlocked;
 }
 
 // Transient top-of-screen notification (auto-dismisses via CSS animation).
@@ -1600,6 +1759,7 @@ for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
   setLang(saved || detectLang(navigator.languages || [navigator.language]));
   if (!saved) store.setSetting('lang', getLang());
   wireLanguagePicker();
+  wireBackup();
   applyLanguage();
 })();
 

@@ -144,6 +144,21 @@ export const SHIPS = [
       s.maxHp -= 10;
     },
   }),
+  // 11th ship — unlocked by the permanent `ship:nova` entitlement (Shop), never
+  // by Stardust. Deliberately balanced: small gains across the board, no weakness.
+  S({
+    id: 'nova', name: 'Nova', icon: '🌟',
+    tag: 'Radiant · balanced halo & haste',
+    desc: 'A radiant all-rounder: slightly faster, sturdier and wider-reaching. Opens with the Halo Launcher.',
+    weapon: 'halo', color: '#ffd36b', unlockCost: 0, entitlement: 'ship:nova',
+    apply(s) {
+      s.maxHp += 15;
+      s.moveSpeed *= 1.05;
+      s.areaMul *= 1.1;
+      s.cooldownMul *= 0.95;
+      s.weaponDamageMul *= 1.05;
+    },
+  }),
 ];
 
 export const SHIP_BY_ID = Object.create(null);
@@ -157,6 +172,11 @@ export function shipById(id) {
 
 // A ship is unlocked if it's free, already owned, or affordable is decided by the
 // caller; this just answers "is it owned / free?".
-export function isShipUnlocked(ship, unlockedIds = []) {
+// Entitlement ships (e.g. Nova) are owned only with their entitlement.
+export function isShipUnlocked(ship, unlockedIds = [], ownedEntitlements = []) {
+  if (ship.entitlement) return ownedEntitlements.includes(ship.entitlement);
   return ship.unlockCost === 0 || unlockedIds.includes(ship.id);
 }
+
+// Ships that count toward "unlock every starfighter" (excludes paid-only ships).
+export const EARNABLE_SHIPS = SHIPS.filter((s) => !s.entitlement);
