@@ -3,6 +3,7 @@
 import { AudioEngine } from './engine/audio.js';
 import { Input } from './engine/input.js';
 import { Store } from './engine/storage.js';
+import { createPlatform } from './engine/platform.js';
 import { rng } from './engine/utils.js';
 import { World } from './game/world.js';
 import { RARITY } from './game/upgrades.js';
@@ -13,6 +14,7 @@ import {
 import { weaponDef } from './game/weapons.js';
 import { SHIPS, shipById, DEFAULT_SHIP_ID } from './game/ships.js';
 import { META_UPGRADES, metaCost } from './game/meta.js';
+import { SHOP_ITEMS, SHOP_PRODUCTS } from './game/shop.js';
 import {
   GENERATORS, generatorCost, generatorBulkCost, maxAffordable, baseRate, totalRate,
   prestigeGain, prestigeMultiplier, mainBoostMultiplier, PRESTIGE_BASE,
@@ -35,6 +37,7 @@ const ctx = canvas.getContext('2d', { alpha: false });
 const audio = new AudioEngine();
 const input = new Input(canvas);
 const store = Store;
+const platform = createPlatform();
 
 let world = new World({ viewW: window.innerWidth, viewH: window.innerHeight, audio, store, rng });
 let started = false;
@@ -77,7 +80,10 @@ function fitOverlay(id) {
   const w = panel.offsetWidth;
   const h = panel.offsetHeight;
   if (!w || !h) return;
-  const s = Math.min(1, (overlay.clientWidth * 0.98) / w, (overlay.clientHeight * 0.98) / h);
+  const padding = getComputedStyle(overlay);
+  const availableW = overlay.clientWidth - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight);
+  const availableH = overlay.clientHeight - parseFloat(padding.paddingTop) - parseFloat(padding.paddingBottom);
+  const s = Math.min(1, Math.max(0, availableW) / w, Math.max(0, availableH) / h);
   panel.style.transform = `translate(-50%, -50%) scale(${s})`;
 }
 function fitOverlays() { for (const id of FIT_OVERLAYS) fitOverlay(id); }
@@ -222,7 +228,7 @@ function refreshStart() {
 
 // ---- Hangar overlay ----
 let hangarTab = 'ships';
-const HANGAR_TABS = ['ships', 'meta', 'directives', 'codex'];
+const HANGAR_TABS = ['ships', 'meta', 'shop', 'directives', 'codex'];
 
 function openHangar(tab) {
   // Optionally jump straight to a specific tab.
@@ -260,12 +266,152 @@ function setHangarTab(tab) {
 
 function renderHangar() {
   $('hangar-stardust').textContent = formatNumber(store.stardust);
+  $('hangar-shards').textContent = formatNumber(store.shards);
   renderPilotRecord();
   renderShips();
   renderMeta();
+  renderShop();
   renderDirectives();
   renderCodex();
   setHangarTab(hangarTab);
+}
+
+function renderShop() {
+  const wrap = $('hangar-shop');
+  wrap.replaceChildren();
+  const balance = document.createElement('div');
+  balance.className = 'shop-balance';
+  balance.setAttribute('aria-live', 'polite');
+  balance.textContent = `✧ ${formatNumber(store.shards)} Shards`;
+  wrap.append(balance);
+
+  for (const productCategory of ['permanent_unlocks', 'cosmetics']) {
+    const section = document.createElement('section');
+    section.className = 'shop-section';
+    const title = document.createElement('h3');
+    title.className = 'shop-section-title';
+    title.textContent = productCategory === 'cosmetics'
+      ? 'Cosmetics · Shards'
+      : 'Permanent unlocks';
+    section.append(title);
+    for (const product of SHOP_PRODUCTS.filter((item) => item.category === productCategory)) {
+      const card = document.createElement('article');
+      card.className = 'shop-product-card';
+      const heading = document.createElement('h4');
+      heading.textContent = product.name;
+      const category = document.createElement('span');
+      category.className = 'shop-category';
+      category.textContent = productCategory === 'cosmetics' ? 'COSMETIC' : 'PERMANENT UNLOCK';
+      const detail = document.createElement('p');
+      detail.textContent = product.description;
+      const action = document.createElement('button');
+      action.className = 'btn btn-sm';
+      const owned = store.get().ownedEntitlements.includes(product.entitlement);
+      if (Number.isSafeInteger(product.shardCost)) {
+        action.textContent = owned ? 'OWNED' : `✧ ${formatNumber(product.shardCost)} Shards`;
+        action.disabled = owned || store.shards < product.shardCost;
+        action.addEventListener('click', () => {
+          const result = store.buyWithShards(product.id);
+          if (result.ok) {
+            platform.haptic('medium');
+            renderHangar();
+            refreshStart();
+          }
+        });
+      } else {
+        card.classList.add('shop-coming-soon');
+        action.textContent = owned ? 'OWNED' : 'Coming Soon';
+        action.disabled = true;
+      }
+      card.append(category, heading, detail, action);
+      section.append(card);
+    }
+    wrap.append(section);
+  }
+
+  const iapSection = document.createElement('section');
+  iapSection.className = 'shop-section';
+  const iapTitle = document.createElement('h3');
+  iapTitle.className = 'shop-section-title';
+  iapTitle.textContent = 'Shard packs';
+  iapSection.append(iapTitle);
+  for (const product of SHOP_PRODUCTS.filter((item) => item.category === 'currency_packs')) {
+    const card = document.createElement('article');
+    card.className = 'shop-product-card shop-coming-soon';
+    const badge = document.createElement('span');
+    badge.className = 'shop-category';
+    badge.textContent = 'COMING SOON';
+    const heading = document.createElement('h4');
+    heading.textContent = product.name;
+    const detail = document.createElement('p');
+    detail.textContent = `${formatNumber(product.grant.astralShards ?? product.grant.shards)} Shards · In-app purchases are not available yet.`;
+    const action = document.createElement('button');
+    action.className = 'btn btn-sm';
+    action.textContent = 'Coming Soon';
+    action.disabled = true;
+    action.setAttribute('aria-label', `${product.name}: coming soon`);
+    card.append(badge, heading, detail, action);
+    iapSection.append(card);
+  }
+  wrap.append(iapSection);
+
+  const restore = document.createElement('button');
+  restore.className = 'btn btn-ghost btn-sm shop-restore';
+  restore.textContent = 'Restore Purchases';
+  restore.addEventListener('click', async () => {
+    const status = wrap.querySelector('.shop-status');
+    status.textContent = 'Checking purchases…';
+    const result = await platform.billing.restorePurchases();
+    status.textContent = result?.ok
+      ? 'No purchases to restore.'
+      : 'Restore purchases: coming soon.';
+  });
+  wrap.append(restore);
+  const status = document.createElement('p');
+  status.className = 'shop-status meta-desc';
+  status.setAttribute('aria-live', 'polite');
+  status.textContent = '';
+  wrap.append(status);
+
+  const legal = document.createElement('p');
+  legal.className = 'shop-legal meta-desc';
+  legal.textContent = t('shop.legal');
+  wrap.append(legal);
+
+  const divider = document.createElement('h3');
+  divider.className = 'shop-section-title';
+  divider.textContent = 'Nebula exchange · Stardust';
+  wrap.append(divider);
+  for (const item of SHOP_ITEMS) {
+    const row = document.createElement('div');
+    row.className = 'meta-row';
+    const info = document.createElement('div');
+    info.className = 'meta-main';
+    const title = document.createElement('div');
+    title.className = 'meta-name';
+    title.textContent = t(item.nameKey);
+    const description = document.createElement('div');
+    description.className = 'meta-desc';
+    description.textContent = t(item.descriptionKey);
+    info.append(title, description);
+    const button = document.createElement('button');
+    button.className = 'btn btn-sm';
+    button.textContent = `✦ ${formatNumber(item.cost)}`;
+    button.disabled = store.stardust < item.cost;
+    button.addEventListener('click', () => {
+      if (store.buyShopItem(item.id).ok) {
+        platform.haptic('light');
+        renderHangar();
+        refreshStart();
+      }
+    });
+    row.append(info, button);
+    wrap.append(row);
+  }
+  const note = document.createElement('p');
+  note.className = 'meta-desc';
+  note.textContent = t('shop.notice');
+  wrap.append(note);
 }
 
 // Lifetime "pilot record" — surfaces the persisted career stats so progression
@@ -874,6 +1020,7 @@ function updateStartDirectives() {
 // ------------------------------------------------------------- run control
 function startRun() {
   audio.unlock();
+  platform.haptic('light');
   const s = store.getSettings();
   audio.setMuted(s.muted);
   audio.setMusic(s.music);
@@ -906,6 +1053,7 @@ function bindWorld() {
 function togglePause(force) {
   if (!started || world.state !== 'playing') return;
   paused = force !== undefined ? force : !paused;
+  if (paused && force === undefined) platform.haptic('medium');
   $('pause').classList.toggle('hidden', !paused);
   if (paused) {
     $('pause-stats').innerHTML = statRows({
@@ -981,6 +1129,7 @@ function toggleBanishMode() {
 
 // ------------------------------------------------------------- game over UI
 function showGameOver(summary) {
+  platform.haptic('heavy');
   $('hud').classList.add('hidden');
   audio.setIntensity(0);
   // Evaluate commendations first: career totals were already persisted by
@@ -1091,13 +1240,9 @@ function maybeShowTouch() {
     touchEls.knob = $('joy-knob');
     touchEls.hint = $('joy-hint');
     input.bindButton($('btn-dash'), $('btn-sing'));
-    // Mobile pause: toggles the pause overlay. preventDefault suppresses the
-    // ghost click so a single tap doesn't toggle twice.
     const pauseBtn = $('btn-pause');
     if (pauseBtn) {
-      const onPause = (e) => { e.preventDefault(); togglePause(); };
-      pauseBtn.addEventListener('touchstart', onPause, { passive: false });
-      pauseBtn.addEventListener('mousedown', onPause);
+      pauseBtn.addEventListener('click', () => { platform.haptic(); togglePause(); });
     }
   }
 }
@@ -1303,6 +1448,10 @@ function frame(now) {
   last = now;
 
   const cmd = input.poll();
+  document.body.classList.toggle(
+    'gameplay-active',
+    started && !paused && world.state === 'playing',
+  );
 
   // The idle Station runs alongside everything — menus and active runs alike.
   tickIdle(dt);
@@ -1334,6 +1483,7 @@ function frame(now) {
 
 // ------------------------------------------------------------- buttons
 $('play-btn').addEventListener('click', startRun);
+$('start-shop-btn').addEventListener('click', () => openHangar('shop'));
 $('retry-btn').addEventListener('click', startRun);
 $('resume-btn').addEventListener('click', () => togglePause(false));
 $('reroll-btn').addEventListener('click', () => { world.rerollChoices(); });
@@ -1372,6 +1522,7 @@ if (startNebulaPill) {
 }
 $('tab-ships').addEventListener('click', () => setHangarTab('ships'));
 $('tab-meta').addEventListener('click', () => setHangarTab('meta'));
+$('tab-shop').addEventListener('click', () => setHangarTab('shop'));
 $('tab-directives').addEventListener('click', () => setHangarTab('directives'));
 $('tab-codex').addEventListener('click', () => setHangarTab('codex'));
 $('ship-prev').addEventListener('click', () => cycleShip(-1));
@@ -1398,14 +1549,49 @@ $('quit-btn').addEventListener('click', () => {
 // earns its Nebula through this catch-up rather than live ticks.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    audio.suspend();
     store.setIdleTick(Date.now());
-    if (started && world.state === 'playing') togglePause(true);
   } else {
+    audio.resume();
     catchUpOffline(false); // silent: award the gap, no toast for a quick glance away
     if (stationOpen()) renderStation();
     if (!started && !$('start').classList.contains('hidden')) updateStartNebula();
   }
 });
+platform.onBackground(() => {
+  audio.suspend();
+  store.setIdleTick(Date.now());
+  if (started && world.state === 'playing') togglePause(true);
+});
+platform.onForeground(() => audio.resume());
+window.addEventListener('pagehide', () => {
+  audio.suspend();
+  store.setIdleTick(Date.now());
+});
+window.addEventListener('pageshow', () => audio.resume());
+
+// Suppress browser gestures only during active play. Paused/menu overlays remain
+// scrollable and their controls keep normal touch activation.
+const gameplayActive = () => started && !paused && world.state === 'playing';
+for (const type of ['contextmenu', 'selectstart']) {
+  document.addEventListener(type, (event) => {
+    if (gameplayActive()) event.preventDefault();
+  });
+}
+document.addEventListener('touchmove', (event) => {
+  if (gameplayActive() && event.cancelable) event.preventDefault();
+}, { passive: false });
+document.addEventListener('touchstart', (event) => {
+  if (gameplayActive() && event.touches?.length > 1 && event.cancelable) event.preventDefault();
+}, { passive: false });
+document.addEventListener('wheel', (event) => {
+  if (gameplayActive() && (event.ctrlKey || event.metaKey)) event.preventDefault();
+}, { passive: false });
+for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+  document.addEventListener(type, (event) => {
+    if (gameplayActive()) event.preventDefault();
+  }, { passive: false });
+}
 
 // Initialise language before the first paint: use the saved setting, or fall back
 // to the browser's preferred languages on a first visit, then skin all UI.

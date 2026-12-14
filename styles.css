@@ -22,9 +22,13 @@ html, body {
   font-family: var(--font);
   overflow: hidden;
   overscroll-behavior: none;
-  touch-action: none;
   -webkit-tap-highlight-color: transparent;
+}
+
+body.gameplay-active {
+  touch-action: none;
   user-select: none;
+  -webkit-user-select: none;
 }
 
 #app { position: fixed; inset: 0; }
@@ -34,6 +38,9 @@ html, body {
   width: 100%; height: 100%;
   background: var(--bg0);
   cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .hidden { display: none !important; }
@@ -42,7 +49,10 @@ html, body {
 #hud {
   position: absolute; inset: 0;
   pointer-events: none;
-  padding: 14px clamp(12px, 3vw, 36px);
+  padding: calc(14px + env(safe-area-inset-top, 0px))
+    calc(clamp(12px, 3vw, 36px) + env(safe-area-inset-right, 0px))
+    calc(14px + env(safe-area-inset-bottom, 0px))
+    calc(clamp(12px, 3vw, 36px) + env(safe-area-inset-left, 0px));
   display: flex; flex-direction: column; justify-content: space-between;
   font-variant-numeric: tabular-nums;
 }
@@ -70,7 +80,7 @@ html, body {
    HUD columns; centring on #hud keeps it fully on-screen at every aspect ratio. */
 #boss-bar {
   position: absolute; left: 50%; transform: translateX(-50%);
-  top: clamp(54px, 7.5vh, 78px);
+  top: calc(clamp(54px, 7.5vh, 78px) + env(safe-area-inset-top, 0px));
   width: min(76vw, 520px); max-width: calc(100vw - 24px);
   animation: boss-pulse 1.4s ease-in-out infinite;
 }
@@ -198,7 +208,10 @@ html, body {
    the absolute, centred, transform-friendly positioning. */
 .overlay.fit { display: block; overflow: hidden; }
 .overlay.fit .panel {
-  position: absolute; top: 50%; left: 50%; margin: 0;
+  position: absolute;
+  top: calc(50% + (env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) / 2);
+  left: calc(50% + (env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)) / 2);
+  margin: 0;
   transform: translate(-50%, -50%);
   transform-origin: center center;
   will-change: transform;
@@ -343,6 +356,14 @@ kbd { background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2)
   display: flex; flex-direction: column;
 }
 .hangar-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.shard-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  color: #d7bcff; background: rgba(176,107,255,0.12);
+  border: 1px solid rgba(176,107,255,0.35); border-radius: 999px;
+  padding: 6px 12px; white-space: nowrap; font-size: 13px;
+}
+.shard-pill b { color: #fff; font-variant-numeric: tabular-nums; }
+.shard-pill.big { font-size: 15px; padding: 8px 14px; }
 .hangar-title { font-size: clamp(22px, 4vw, 34px); font-weight: 900; letter-spacing: 3px; color: var(--cyan); text-shadow: 0 0 20px rgba(81,233,255,0.4); }
 /* Tabs wrap instead of overflowing: on a narrow phone the row reflows to two
    lines (each stretched to fill) rather than being clipped off-screen. */
@@ -401,6 +422,26 @@ kbd { background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2)
 .meta-name { font-weight: 800; color: #fff; font-size: 14.5px; }
 .meta-lvl { color: var(--muted); font-weight: 700; font-size: 11px; margin-left: 6px; }
 .meta-desc { color: var(--muted); font-size: 12px; margin: 2px 0 6px; }
+.shop-balance {
+  align-self: flex-end; color: #e7d6ff; font-weight: 900; font-size: 18px;
+  padding: 8px 14px; border: 1px solid rgba(176,107,255,0.35);
+  border-radius: 10px; background: rgba(176,107,255,0.1);
+}
+.shop-section { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.shop-section-title { grid-column: 1 / -1; color: var(--cyan); font-size: 14px; letter-spacing: 1px; margin: 8px 0 2px; }
+.shop-product-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 7px;
+  text-align: left; padding: 14px; border: 1px solid rgba(255,255,255,0.1);
+  border-radius: 12px; background: rgba(255,255,255,0.035);
+}
+.shop-product-card h4 { color: #fff; font-size: 16px; }
+.shop-product-card p { color: var(--muted); font-size: 12px; flex: 1; }
+.shop-product-card .btn { align-self: stretch; margin: 4px 0 0; }
+.shop-category { color: #c9a5ff; font-size: 9px; font-weight: 900; letter-spacing: 1.5px; }
+.shop-coming-soon { opacity: 0.8; }
+.shop-restore { align-self: center; margin-top: 12px; }
+.shop-status { min-height: 18px; text-align: center; }
+.shop-legal { text-align: center; font-size: 10px; opacity: 0.8; }
 .meta-pips { display: flex; gap: 4px; }
 .meta-pips .pip { width: 16px; height: 5px; border-radius: 3px; background: rgba(255,255,255,0.12); }
 .meta-pips .pip.on { background: linear-gradient(90deg, var(--cyan), var(--xp)); }

@@ -7,10 +7,16 @@ import {
   PRESTIGE_BY_ID, prestigeUpgradeCost, canBuyPrestige,
   prestigeCoreGain, collapseSeedNebula,
 } from '../game/idle.js';
+import {
+  applyProductGrant as grantProduct,
+  createShopState, purchaseShopItem, purchaseWithShards,
+} from '../game/shop.js';
 
 const KEY = 'cosmic-survivor:v1';
+const SCHEMA_VERSION = 3;
 
 const DEFAULT = {
+  schemaVersion: SCHEMA_VERSION,
   highScore: 0,
   bestTime: 0,
   bestLevel: 0,
@@ -27,6 +33,12 @@ const DEFAULT = {
   directives: [],       // active challenge-directive ids (carried across runs)
   // ---- Idle layer ("Orbital Station") -----------------------------------
   idle: createIdleState(), // Nebula/Cores economy; see game/idle.js
+  shop: createShopState(),
+  shards: 0,
+  astralShards: 0,
+  ownedEntitlements: [],
+  equippedCosmetics: [],
+  processedTransactionIds: [],
   settings: { muted: false, shake: true, music: true, lang: 'en' },
 };
 
@@ -34,20 +46,39 @@ function load() {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return freshDefault();
-    const data = JSON.parse(raw);
-    return {
-      ...DEFAULT,
-      ...data,
-      meta: { ...(data.meta || {}) },
-      ships: Array.isArray(data.ships) && data.ships.length ? data.ships : ['vanguard'],
-      achievements: Array.isArray(data.achievements) ? [...data.achievements] : [],
-      directives: Array.isArray(data.directives) ? [...data.directives] : [],
-      idle: mergeIdle(data.idle),
-      settings: { ...DEFAULT.settings, ...(data.settings || {}) },
-    };
+    const saved = JSON.parse(raw);
+    const migrated = migrateSaveData(saved);
+    if (saved?.schemaVersion !== SCHEMA_VERSION) save(migrated);
+    return migrated;
   } catch {
     return freshDefault();
   }
+}
+
+export function migrateSaveData(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return freshDefault();
+  return {
+    ...DEFAULT,
+    ...data,
+    schemaVersion: SCHEMA_VERSION,
+    meta: data.meta && typeof data.meta === 'object' && !Array.isArray(data.meta) ? { ...data.meta } : {},
+    ships: Array.isArray(data.ships) && data.ships.length ? data.ships : ['vanguard'],
+    achievements: Array.isArray(data.achievements) ? [...data.achievements] : [],
+    directives: Array.isArray(data.directives) ? [...data.directives] : [],
+    idle: mergeIdle(data.idle),
+    shop: createShopState(data.shop),
+    shards: normalizeShards(data),
+    astralShards: normalizeShards(data),
+    ownedEntitlements: normalizeStringList(data.ownedEntitlements),
+    equippedCosmetics: normalizeStringList(data.equippedCosmetics),
+    processedTransactionIds: normalizeStringList(data.processedTransactionIds),
+    settings: {
+      ...DEFAULT.settings,
+      ...(data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)
+        ? data.settings
+        : {}),
+    },
+  };
 }
 
 // Merge a persisted idle blob onto a pristine state so new fields (added in
@@ -91,8 +122,51 @@ function freshDefault() {
     achievements: [],
     directives: [],
     idle: createIdleState(),
+    shop: createShopState(),
+    shards: 0,
+    astralShards: 0,
+    ownedEntitlements: [],
+    equippedCosmetics: [],
+    processedTransactionIds: [],
     settings: { ...DEFAULT.settings },
   };
+}
+
+function normalizeStringList(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  const result = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string' || !entry.trim()) continue;
+    const normalized = entry.trim();
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    result.push(normalized);
+  }
+  return result;
+}
+
+function normalizeShards(data) {
+  const value = Number.isSafeInteger(data.astralShards) ? data.astralShards : data.shards;
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function grantState(data) {
+  return {
+    shards: data.shards,
+    astralShards: data.astralShards,
+    ownedEntitlements: data.ownedEntitlements,
+    equippedCosmetics: data.equippedCosmetics,
+    processedTransactionIds: data.processedTransactionIds,
+  };
+}
+
+function applyGrantState(data, state) {
+  data.shards = Number.isSafeInteger(state.astralShards) ? state.astralShards : state.shards;
+  data.astralShards = data.shards;
+  data.ownedEntitlements = state.ownedEntitlements;
+  data.equippedCosmetics = state.equippedCosmetics;
+  data.processedTransactionIds = state.processedTransactionIds;
 }
 
 function save(data) {
@@ -109,6 +183,47 @@ export const Store = {
   save() { save(this.data); },
   reload() { this.data = load(); return this.data; },
 
+  buyShopItem(id) {
+    const result = purchaseShopItem(id, this.data.stardust, this.data.shop);
+    if (!result.ok) return result;
+    const idle = this.getIdle();
+    if (!Number.isSafeInteger(idle.nebula) || !Number.isSafeInteger(idle.lifetimeNebula) ||
+        !Number.isSafeInteger(idle.nebula + result.nebula) ||
+        !Number.isSafeInteger(idle.lifetimeNebula + result.nebula)) {
+      return { ok: false, reason: 'limit' };
+    }
+    this.data.stardust = result.stardust;
+    this.data.shop = result.shop;
+    idle.nebula += result.nebula;
+    idle.lifetimeNebula += result.nebula;
+    this.save();
+    return result;
+  },
+
+  // Spend earned Shards on a permanent unlock or cosmetic. Balance and grant
+  // are committed together only after the pure helper validates the purchase.
+  buyWithShards(id) {
+    const result = purchaseWithShards(id, this.data.astralShards, grantState(this.data));
+    if (!result.ok) return result;
+    applyGrantState(this.data, result.state);
+    this.save();
+    return result;
+  },
+
+  // Apply a fixed catalogue grant once for a trusted transaction identifier.
+  // This method does not verify receipts or make platform purchases.
+  applyProductGrant(id, transactionId) {
+    const result = grantProduct(id, grantState(this.data), transactionId);
+    if (!result.ok) return result;
+    applyGrantState(this.data, result.state);
+    this.save();
+    return result;
+  },
+
+  processProductTransaction(id, transactionId) {
+    return this.applyProductGrant(id, transactionId);
+  },
+
   getSettings() { return this.data.settings; },
   setSetting(key, value) {
     this.data.settings[key] = value;
@@ -117,6 +232,8 @@ export const Store = {
 
   // ---- Meta-progression --------------------------------------------------
   get stardust() { return this.data.stardust || 0; },
+  get shards() { return this.data.shards || 0; },
+  get astralShards() { return this.data.astralShards || 0; },
   getMeta() { return this.data.meta || (this.data.meta = {}); },
   getMetaLevel(id) { return this.getMeta()[id] || 0; },
 
@@ -126,6 +243,15 @@ export const Store = {
     this.data.lifetimeStardust = (this.data.lifetimeStardust || 0) + n;
     this.save();
     return this.data.stardust;
+  },
+
+  addAstralShards(amount) {
+    const n = Math.max(0, Math.floor(amount || 0));
+    if (!Number.isSafeInteger(n) || !Number.isSafeInteger(this.data.astralShards + n)) return false;
+    this.data.astralShards += n;
+    this.data.shards = this.data.astralShards;
+    this.save();
+    return this.data.astralShards;
   },
 
   // Spend Stardust to raise a meta upgrade by one level. Returns true on success.

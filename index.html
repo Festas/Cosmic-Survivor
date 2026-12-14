@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="app-version" content="2.0.0" />
   <meta name="theme-color" content="#05060f" />
   <meta name="description" content="Cosmic Survivor — a fast, juicy top-down space survivor roguelite. Bend gravity with Singularities, blink through bullet-time, and chain elemental reactions." />
   <meta name="mobile-web-app-capable" content="yes" />
@@ -60,7 +61,7 @@
       <div id="joy-ring" class="joy-ring"><div id="joy-knob" class="joy-knob"></div></div>
       <div id="btn-dash" class="touch-btn" aria-label="Dash" data-i18n-aria="touch.dash">💨</div>
       <div id="btn-sing" class="touch-btn" aria-label="Singularity" data-i18n-aria="touch.singularity">🌀</div>
-      <div id="btn-pause" class="touch-btn touch-pause" aria-label="Pause" data-i18n-aria="touch.pause">⏸</div>
+      <button id="btn-pause" type="button" class="touch-btn touch-pause" aria-label="Pause" data-i18n-aria="touch.pause">⏸</button>
     </div>
 
     <!-- Start screen -->
@@ -90,6 +91,7 @@
         </div>
         <div class="start-actions">
           <button id="play-btn" class="btn" data-i18n="start.launch">▶ LAUNCH</button>
+          <button id="start-shop-btn" class="btn btn-ghost">🛒 SHOP</button>
           <button id="station-btn" class="btn btn-ghost" data-i18n="start.station">🛰 STATION</button>
           <button id="hangar-btn" class="btn btn-ghost" data-i18n="start.hangar">🛠 HANGAR</button>
         </div>
@@ -118,6 +120,7 @@
         <div class="hangar-head">
           <h2 class="hangar-title" data-i18n="hangar.title">🛠 HANGAR</h2>
           <div class="stardust-pill big">✦ <b id="hangar-stardust">0</b> <span data-i18n="word.stardust">Stardust</span></div>
+          <div class="shard-pill big">✧ <b id="hangar-shards">0</b> <span>Shards</span></div>
         </div>
         <div class="pilot-record" id="pilot-record">
           <div class="rec"><span class="rec-k" data-i18n="rec.runs">Runs</span><b id="rec-runs">0</b></div>
@@ -129,11 +132,13 @@
         <div class="hangar-tabs">
           <button id="tab-ships" class="tab active" data-i18n="tab.ships">STARFIGHTERS</button>
           <button id="tab-meta" class="tab" data-i18n="tab.meta">ASCENSION</button>
+          <button id="tab-shop" class="tab" data-i18n="tab.shop">SHOP</button>
           <button id="tab-directives" class="tab" data-i18n="tab.directives">DIRECTIVES</button>
           <button id="tab-codex" class="tab" data-i18n="tab.codex">CODEX</button>
         </div>
         <div id="hangar-ships" class="hangar-body ship-grid"></div>
         <div id="hangar-meta" class="hangar-body meta-grid hidden"></div>
+        <div id="hangar-shop" class="hangar-body meta-grid hidden" aria-live="polite"></div>
         <div id="hangar-directives" class="hangar-body directive-grid hidden"></div>
         <div id="hangar-codex" class="hangar-body codex-grid hidden"></div>
         <button id="hangar-close" class="btn" data-i18n="hangar.done">✔ DONE</button>

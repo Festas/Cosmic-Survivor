@@ -4,7 +4,7 @@
 // hash of the built site at deploy time, so every release gets a brand-new cache
 // name: `activate` then deletes the previous cache and every client is handed the
 // fresh build instead of a stale one. VERSION stays 'dev' for un-built local runs.
-const VERSION = 'dev';
+const VERSION = 'dev-3';
 const CACHE = `cosmic-survivor-${VERSION}`;
 
 // Core app shell — everything required to boot and play fully offline.
@@ -23,6 +23,8 @@ const ASSETS = [
   './src/engine/sprites.js',
   './src/engine/storage.js',
   './src/engine/i18n.js',
+  './src/engine/platform.js',
+  './src/engine/billing.js',
   './src/game/config.js',
   './src/game/elements.js',
   './src/game/upgrades.js',
@@ -39,6 +41,7 @@ const ASSETS = [
   './src/game/idle.js',
   './src/game/modifiers.js',
   './src/game/achievements.js',
+  './src/game/shop.js',
 ];
 
 // Precache the shell straight from the network. `cache: 'reload'` bypasses the

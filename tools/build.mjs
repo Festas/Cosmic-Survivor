@@ -1,11 +1,11 @@
 // build.mjs — produce a static `dist/` folder ready for any static host.
-// The game needs no bundling (native ES modules), so we just copy assets and then
-// stamp the service worker with a content hash for reliable cache-busting.
+// Development uses native ES modules; production gets a single browser bundle.
 
 import { cp, rm, mkdir, readdir, readFile, writeFile, access } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashFiles, stampVersion } from './sw-version.mjs';
+import { bundle } from './bundle.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dist = join(root, 'dist');
@@ -15,7 +15,6 @@ const ENTRIES = [
   'styles.css',
   'manifest.webmanifest',
   'sw.js',
-  'src',
   'assets',
 ];
 
@@ -25,12 +24,19 @@ await mkdir(dist, { recursive: true });
 for (const name of ENTRIES) {
   const from = join(root, name);
   const to = join(dist, name);
-  try {
-    await cp(from, to, { recursive: true });
-  } catch (err) {
-    console.warn(`skip ${name}: ${err.message}`);
-  }
+  await cp(from, to, { recursive: true });
 }
+
+await writeFile(join(dist, 'bundle.js'), await bundle(join(root, 'src/main.js'), root));
+const htmlPath = join(dist, 'index.html');
+const html = await readFile(htmlPath, 'utf8');
+if (!html.includes('src="src/main.js"')) throw new Error('Missing module entry in index.html');
+await writeFile(htmlPath, html.replace('src="src/main.js"', 'src="bundle.js"'));
+const workerPath = join(dist, 'sw.js');
+const worker = await readFile(workerPath, 'utf8');
+await writeFile(workerPath, worker.replace(/^  '\.\/src\/[^']+',\n/gm, '').replace(
+  "  './assets/icon.svg',", "  './assets/icon.svg',\n  './bundle.js',"
+));
 
 // Stamp the service worker with a content hash of the built site so every deploy
 // gets a unique cache name (see sw.js) and clients never get stuck on old code.

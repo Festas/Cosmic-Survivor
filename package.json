@@ -19,5 +19,8 @@
     "pwa"
   ],
   "author": "",
-  "license": "MIT"
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
 }

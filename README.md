@@ -9,7 +9,8 @@ bank **Stardust** to permanently **ascend**, unlock new **starfighters**, dial u
 **Directives** and collect **Commendations** between runs.
 
 Built from scratch as a **zero-dependency** project: vanilla JavaScript ES modules,
-HTML5 Canvas 2D, and fully procedural WebAudio. No frameworks, no build step, no bundler.
+HTML5 Canvas 2D, and fully procedural WebAudio. No frameworks or runtime dependencies;
+development runs directly from native ES modules without a build step.
 Just serve the folder and play.
 
 ---
@@ -229,7 +230,7 @@ That's it. Because the game uses native ES modules, it must be served over HTTP 
 ```bash
 npm run check   # syntax-check every module (node --check)
 npm test        # run the unit test suite (node --test)
-npm run build   # copy the static site into dist/
+npm run build   # bundle the production app into dist/
 ```
 
 ---
@@ -259,6 +260,21 @@ content hash of the build, so every deploy uses a brand-new cache and the old on
 on activation. The worker serves navigations network-first and other assets
 stale-while-revalidate, and open tabs reload once automatically when the new worker takes
 control — so players always end up on the latest optimized version.
+
+Development and tests use native modules under `src/`. The dependency-free production
+build combines the app into `dist/bundle.js`, rewrites the shell and service-worker
+precache, and hashes the resulting files. The bundler intentionally accepts the named
+static import/export forms used here and fails on unsupported syntax or cycles.
+
+## Shop and platform
+
+The Hangar shop exchanges earned Stardust for Nebula; it does not use real money.
+Balances, shop counts and other progress are stored locally, not synced. Legacy saves
+under `cosmic-survivor:v1` are merged into schema version 2 without changing the key.
+The web platform bridge provides optional haptics and background notifications.
+Billing purchase and restore are unavailable stubs: no native store integration,
+receipt verification, entitlement grants, or payments are implemented. A production
+payment integration requires a trusted verification and reconciliation backend.
 
 ---
 
@@ -315,7 +331,7 @@ Node.
 
 ## 📜 License
 
-No license file ships with this repository yet. If you'd like to reuse or distribute the
-code, please check with the repository owner ([@Festas](https://github.com/Festas)) first.
+Proprietary; all rights reserved. See [NOTICE](NOTICE). Contact the rights holders
+for permission to use, modify, or distribute the software.
 
 Made with love among the stars. 🛸

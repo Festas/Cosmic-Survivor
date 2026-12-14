@@ -74,7 +74,7 @@ export class AudioEngine {
 
   unlock() {
     if (this.ctx) {
-      if (this.ctx.state === 'suspended') this.ctx.resume();
+      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
       return;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -125,6 +125,18 @@ export class AudioEngine {
     this.noiseBuffer = buf;
 
     this.startMusic();
+  }
+
+  suspend() {
+    if (!this.ctx) return;
+    this.stopMusic();
+    if (this.ctx.state !== 'suspended') this.ctx.suspend().catch(() => {});
+  }
+
+  resume() {
+    if (!this.ctx) return;
+    const result = this.ctx.state === 'suspended' ? this.ctx.resume() : Promise.resolve();
+    result.then(() => this.startMusic()).catch(() => {});
   }
 
   // Build a stereo exponentially-decaying noise impulse response for the reverb.
