@@ -201,7 +201,7 @@ like the hand? **Reroll** it, or **Banish** a card to remove it from the run for
 | Move             | `WASD` / Arrow keys     | Left-side virtual joystick |
 | Dash             | `Space` / `K`           | Dash button               |
 | Deploy Singularity | `Shift` / `E` / `J`   | Singularity button        |
-| Pause            | `Esc` / `P`             | —                         |
+| Pause            | `Esc` / `P`             | Pause button               |
 | Pick upgrade     | `1` `2` `3` or click    | Tap a card                |
 | Reroll draft     | `R` (on level-up)       | Reroll button             |
 | Banish card      | `B` (on level-up)       | Banish button             |
@@ -232,8 +232,8 @@ Install the build dependency before running the tests or production build:
 ```bash
 npm install --include=dev --no-package-lock
 npm run check   # syntax-check every module (node --check)
-npm test        # run the unit test suite (node --test)
-npm run build   # bundle the production app into dist/
+npm test        # run unit, bundler, and production-build tests (node --test)
+npm run build   # bundle JS, minify CSS, and write the production site to dist/
 ```
 
 ---
@@ -265,11 +265,14 @@ stale-while-revalidate, and open tabs reload once automatically when the new wor
 control — so players always end up on the latest optimized version.
 
 Development and tests use native modules under `src/`. The production build bundles and
-minifies the app with esbuild into `dist/bundle.js`, rewrites the shell and service-worker
-precache, and hashes the resulting files. The bundler intentionally accepts the named
-static import/export forms used here and fails on unsupported syntax or cycles.
+minifies the app with esbuild into `dist/bundle.js`, minifies the stylesheet, rewrites the
+shell and service-worker precache, and hashes the resulting files. Production compilation
+sets `__DEV__` to `false`, removes debugger statements, and tree-shakes the
+development-only billing mock. esbuild resolves and bundles ES modules and reports
+invalid syntax and unresolved imports.
+For a native Capacitor wrapper, see [Capacitor setup](docs/capacitor-setup.md).
 
-## Shop and platform
+## 🛒 Shop and platform
 
 The Hangar shop exchanges earned Stardust for Nebula; it does not use real money.
 Balances, shop counts and other progress are stored locally, not synced. Legacy saves
@@ -310,8 +313,10 @@ src/
     player.js         #   the ship: movement, arsenal firing, dash, overdrive
     world.js          #   simulation + rendering orchestrator
     background.js     #   parallax starfield & nebula
-tools/                # Dev server, build, and check scripts
-tests/                # Unit tests for the pure game logic
+tools/                # Dev server, esbuild production build, and check scripts
+tests/                # Unit tests plus bundler/build integration tests
+docs/
+  capacitor-setup.md  # Capacitor wrapper checklist and build configuration
 ```
 
 The modules in `engine/utils.js` and the `game/` data modules (`config`, `elements`,
@@ -323,11 +328,14 @@ Node.
 
 ## 🧪 Testing
 
-- **Unit tests** (`npm test`) cover the deterministic logic: RNG determinism, difficulty
+- **Unit tests** (`npm test`) cover deterministic game logic: RNG determinism, difficulty
   scaling, XP curves, elemental reactions, the weapon arsenal (defs, leveling, evolutions),
   the level-up draft (weapons, evolves, items, reroll/banish gating), the meta-progression
-  (Ascension costs, bonus aggregation, Stardust rewards), the starfighter catalogue, the
-  Directives (difficulty/economy folding) and the Commendations (threshold checks).
+  (Ascension costs, bonus aggregation, Stardust rewards), the starfighter catalogue,
+  Directives (difficulty/economy folding), and Commendations (threshold checks).
+- **Build tests** verify ES module bundling and missing-module errors,
+  production removal of development mock code, CSS minification, and that no `src/` entries
+  remain in the production service-worker precache (including CRLF input).
 - The rendering/input layers are verified by running the game in a real browser.
 
 ---

@@ -809,3 +809,17 @@ kbd { background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2)
   .card .desc { min-height: 0; }
   .features { display: none; }
 }
+
+/* ---- Shop badges, links, backup ---- */
+.badge-row { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; min-height: 0; margin: 4px 0; }
+.badge-row:empty { display: none; }
+.badge { font-size: 11px; font-weight: 800; letter-spacing: 1px; padding: 3px 9px; border-radius: 999px; border: 1px solid currentColor; }
+.badge-founder { color: #ffd36b; }
+.badge-supporter { color: #7ccfff; }
+.badge-booster { color: #c9a5ff; }
+.link-btn { background: none; border: 0; color: var(--cyan); text-decoration: underline; cursor: pointer; font: inherit; padding: 4px 8px; }
+.ship-locked-note { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.backup-panel { margin: 10px 0; text-align: left; }
+.backup-panel summary { cursor: pointer; color: var(--cyan); font-weight: 800; letter-spacing: 1px; }
+.backup-code { width: 100%; box-sizing: border-box; margin: 6px 0; background: rgba(0,0,0,.35); color: #fff; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; padding: 6px; font: 11px monospace; resize: vertical; }
+.backup-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }

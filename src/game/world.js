@@ -62,6 +62,10 @@ class Grid {
   }
 }
 
+// Cosmetic palettes (Shop cosmetics): Solarflare hull skin and Aurora trail.
+const SOLARFLARE_HULL = '#ff9a3c';
+export const AURORA_COLORS = ['#5cffb8', '#5cc8ff', '#b07cff', '#ff7cd8'];
+
 export class World {
   constructor({ viewW, viewH, audio, store, rng }) {
     this.viewW = viewW;
@@ -94,6 +98,10 @@ export class World {
     // loadout before anything reads it. Ship first (swaps starter weapon + gives
     // its stat identity), then meta on top, then derive hp from the final maxHp.
     this.shipId = config.shipId || DEFAULT_SHIP_ID;
+    // Equipped cosmetics (slot map) and the entitlement-driven Stardust booster.
+    // Both are neutral by default so tests / old callers are unaffected.
+    this.cosmetics = { skin: null, trail: null, ...(config.cosmetics || {}) };
+    this.stardustBoost = Math.max(1, Number(config.stardustBoost) || 1);
     this.metaBonus = config.metaLevels ? computeMetaBonus(config.metaLevels)
       : (config.metaBonus || createMetaBonus());
     // Premium idle "special" upgrades (bought with Singularity Cores) fold their
@@ -192,7 +200,7 @@ export class World {
     // Clamp and derive starting HP from the final maxHp.
     s.maxHp = Math.max(1, Math.round(s.maxHp));
     player.hp = s.maxHp;
-    player.shipColor = ship.color;
+    player.shipColor = this.cosmetics?.skin === 'solarflare-skin' ? SOLARFLARE_HULL : ship.color;
     player.syncDrones();
   }
 
@@ -906,7 +914,11 @@ export class World {
     for (const e of this.enemies) if (e.alive) this.grid.insert(e);
 
     this.updateDirector(dt);
+    // Player.vx/vy are not integrated by player.js, so cosmetics measure the real
+    // displacement (walk and dash alike) from the position before/after the update.
+    const px0 = this.player.x, py0 = this.player.y;
     this.player.update(dt, this, cmd);
+    if (this.cosmetics?.trail === 'aurora') this.emitAuroraTrail(px0, py0, dt);
     this.updateEnemies(dt);
     this.updateBullets(dt);
     this.updateEnemyBullets(dt);
@@ -1098,6 +1110,21 @@ export class World {
     }
   }
 
+  // Aurora trail: a cheap pooled-particle ribbon behind the ship while it moves.
+  emitAuroraTrail(px0, py0, dt) {
+    const p = this.player;
+    if (!p.alive || !(dt > 0)) return;
+    const mx = p.x - px0, my = p.y - py0;
+    if (Math.hypot(mx, my) / dt < 30) return; // standing still: no trail
+    this._auroraT = (this._auroraT || 0) + 1;
+    if (this._auroraT % 2) return;
+    const col = AURORA_COLORS[(this._auroraT >> 1) % AURORA_COLORS.length];
+    // Drift opposite to travel so the ribbon streams behind the ship.
+    this.particles.spawn(p.x, p.y, col, {
+      vx: -mx / dt * 0.05, vy: -my / dt * 0.05, life: 0.55, size: 3.2, drag: 0.9, budget: 500,
+    });
+  }
+
   endRun() {
     this.state = 'gameover';
     this.audio?.play('gameover');
@@ -1116,7 +1143,11 @@ export class World {
     // Award Stardust (meta currency) for this run, scaled by the salvage meta and
     // by the combined Stardust bonus of any active challenge directives.
     const base = stardustForRun(summary);
-    const earned = Math.floor(base * (this.metaBonus?.stardustMul || 1) * (this.diff?.stardustMul || 1));
+    const unboosted = Math.floor(base * (this.metaBonus?.stardustMul || 1) * (this.diff?.stardustMul || 1));
+    // Entitlement booster (2x Stardust) applies to the final run payout only.
+    const earned = Math.floor(unboosted * (this.stardustBoost || 1));
+    summary.stardustBase = unboosted;
+    summary.stardustBoost = this.stardustBoost || 1;
     summary.stardust = earned;
     if (this.store?.addStardust) {
       this.store.addStardust(earned);

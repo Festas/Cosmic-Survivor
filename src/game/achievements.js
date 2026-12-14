@@ -8,8 +8,8 @@
 // run summary with the persisted career totals (see main.js buildAchievementCtx).
 // Missing fields default to 0 so checks never throw on a partial context.
 
-function A(id, name, icon, desc, reward, check) {
-  return { id, name, icon, desc, reward, check };
+function A(id, name, icon, desc, reward, check, shards = 0) {
+  return { id, name, icon, desc, reward, shards, check };
 }
 
 // Small helper so every check tolerates an absent ctx / field.
@@ -34,11 +34,11 @@ export const ACHIEVEMENTS = [
   A('slayer_10k', 'Exterminator', '☠️', 'Defeat 10,000 enemies across all runs.', 150,
     (c) => n(c.totalKills) >= 10000),
   A('first_boss', 'Giant Slayer', '👾', 'Destroy your first boss.', 30,
-    (c) => n(c.bossKillsTotal) >= 1),
+    (c) => n(c.bossKillsTotal) >= 1, 40),
   A('boss_hunter', 'Boss Hunter', '🏆', 'Destroy 10 bosses across all runs.', 80,
-    (c) => n(c.bossKillsTotal) >= 10),
+    (c) => n(c.bossKillsTotal) >= 10, 40),
   A('triple_threat', 'Triple Threat', '💥', 'Destroy 3 bosses in a single run.', 70,
-    (c) => n(c.bossKills) >= 3),
+    (c) => n(c.bossKills) >= 3, 40),
   A('alchemist', 'Alchemist', '✴️', 'Trigger 60 elemental reactions in one run.', 35,
     (c) => n(c.reactions) >= 60),
   A('ascendant', 'Ascendant', '🌟', 'Reach character level 20 in a single run.', 45,
@@ -111,4 +111,9 @@ export function evaluateAchievements(unlockedIds = [], ctx = {}) {
 // Total Stardust bounty for a list of commendation defs.
 export function totalAchievementReward(defs = []) {
   return defs.reduce((sum, d) => sum + (d.reward || 0), 0);
+}
+
+// Total one-time Astral Shard bonus for a list of commendation defs (small, boss-only).
+export function totalAchievementShards(defs = []) {
+  return defs.reduce((sum, d) => sum + (d.shards || 0), 0);
 }
