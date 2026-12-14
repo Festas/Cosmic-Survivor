@@ -2,6 +2,7 @@
 FROM node:20-alpine AS build
 WORKDIR /app
 COPY . .
+RUN npm install --include=dev --no-package-lock
 RUN npm run build
 
 # ---- Serve stage: tiny nginx image serving the static files ----

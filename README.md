@@ -8,7 +8,7 @@ into legendary forms, and ride the **Overdrive** meter to a screen-clearing ramp
 bank **Stardust** to permanently **ascend**, unlock new **starfighters**, dial up optional
 **Directives** and collect **Commendations** between runs.
 
-Built from scratch as a **zero-dependency** project: vanilla JavaScript ES modules,
+Built from scratch with **zero runtime dependencies**: vanilla JavaScript ES modules,
 HTML5 Canvas 2D, and fully procedural WebAudio. No frameworks or runtime dependencies;
 development runs directly from native ES modules without a build step.
 Just serve the folder and play.
@@ -214,8 +214,8 @@ synergies, and when to spend your Singularity and Overdrive.
 
 ## 🚀 Run it locally
 
-Requires **Node.js 18+** (only used for the tiny static dev server — the game itself ships
-no dependencies).
+Requires **Node.js 18+** for the dev server and build tools; the game itself ships
+no dependencies.
 
 ```bash
 npm run dev
@@ -227,7 +227,10 @@ That's it. Because the game uses native ES modules, it must be served over HTTP 
 
 ### Other scripts
 
+Install the build dependency before running the tests or production build:
+
 ```bash
+npm install --include=dev --no-package-lock
 npm run check   # syntax-check every module (node --check)
 npm test        # run the unit test suite (node --test)
 npm run build   # bundle the production app into dist/
@@ -261,8 +264,8 @@ on activation. The worker serves navigations network-first and other assets
 stale-while-revalidate, and open tabs reload once automatically when the new worker takes
 control — so players always end up on the latest optimized version.
 
-Development and tests use native modules under `src/`. The dependency-free production
-build combines the app into `dist/bundle.js`, rewrites the shell and service-worker
+Development and tests use native modules under `src/`. The production build bundles and
+minifies the app with esbuild into `dist/bundle.js`, rewrites the shell and service-worker
 precache, and hashes the resulting files. The bundler intentionally accepts the named
 static import/export forms used here and fails on unsupported syntax or cycles.
 
@@ -307,7 +310,7 @@ src/
     player.js         #   the ship: movement, arsenal firing, dash, overdrive
     world.js          #   simulation + rendering orchestrator
     background.js     #   parallax starfield & nebula
-tools/                # Zero-dep dev server, build, and check scripts
+tools/                # Dev server, build, and check scripts
 tests/                # Unit tests for the pure game logic
 ```
 

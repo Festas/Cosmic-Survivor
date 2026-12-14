@@ -22,7 +22,8 @@ jobs:
         with:
           node-version: '20'
 
-      # This project is intentionally zero-dependency (no npm install needed).
+      - name: Install build dependencies
+        run: npm install --include=dev --no-package-lock
 
       - name: Syntax check all modules
         run: npm run check
@@ -36,5 +37,5 @@ jobs:
       - name: Verify build output
         run: |
           test -f dist/index.html
-          test -f dist/src/main.js
+          test -f dist/bundle.js
           echo "dist/ size: $(du -sh dist/ | cut -f1)"
