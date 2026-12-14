@@ -29,9 +29,17 @@ export class Background {
     this.bg0 = COLORS.bg0;
     this.bg1 = COLORS.bg1;
     this.t = 0;
+    this.drift = 0;
+    this.warp = false;
+    this.warpX = 1; this.warpY = 0;
   }
 
-  update(dt) { this.t += dt; }
+  update(dt, dashing = false, overdrive = false, dx = 1, dy = 0) {
+    this.t += dt;
+    this.drift += dt * (overdrive ? 20 : 2);
+    this.warp = dashing || overdrive;
+    this.warpX = dx; this.warpY = dy;
+  }
 
   // Swap the arena palette for the current theme: { bg0, bg1, nebula:[c0,c1,c2] }.
   // Nebula colours are reassigned in place so the cached gradient sprites simply
@@ -59,6 +67,7 @@ export class Background {
     // nebula blobs (pre-baked to sprites so we avoid rebuilding radial
     // gradients — 9 tiles x 3 nebulae — on every single frame)
     ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.55;
     for (const n of this.nebulae) {
       const spr = glowSprite('neb|' + n.r.toFixed(0) + '|' + n.color, n.r, 0, (gc) => {
         const grd = gc.createRadialGradient(0, 0, 0, 0, 0, n.r);
@@ -86,17 +95,41 @@ export class Background {
       }
     }
 
+    // Distant silhouettes sit behind stars and move much more slowly than the ship.
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    const planetX = w * 0.76 - (cam.x * 0.025 % (w * 0.4));
+    const planetY = h * 0.27 - (cam.y * 0.025 % (h * 0.4));
+    const pr = Math.min(w, h) * 0.12;
+    ctx.fillStyle = 'rgba(25,33,60,0.28)';
+    ctx.beginPath(); ctx.arc(planetX, planetY, pr, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(90,105,145,0.12)';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.ellipse(planetX, planetY, pr * 1.65, pr * 0.32, -0.3, 0, TAU); ctx.stroke();
+    const sx = w * 0.14 - (cam.x * 0.05 % (w * 0.3));
+    const sy = h * 0.7 - (cam.y * 0.05 % (h * 0.3));
+    ctx.strokeStyle = 'rgba(105,120,155,0.10)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(sx - 34, sy); ctx.lineTo(sx + 34, sy);
+    ctx.moveTo(sx, sy - 22); ctx.lineTo(sx, sy + 22);
+    ctx.strokeRect(sx - 12, sy - 7, 24, 14); ctx.stroke();
+
     // parallax stars (wrapped across the viewport)
     for (const layer of this.layers) {
-      const ox = -(cam.x * layer.depth);
-      const oy = -(cam.y * layer.depth);
+      const ox = -(cam.x * layer.depth) - this.drift * layer.depth * this.warpX;
+      const oy = -(cam.y * layer.depth) - this.drift * layer.depth * this.warpY;
       for (const st of layer.stars) {
         let sx = (st.x + ox) % w; if (sx < 0) sx += w;
         let sy = (st.y + oy) % h; if (sy < 0) sy += h;
         const tw = 0.5 + Math.sin(this.t * 2 + st.tw) * 0.5;
         ctx.globalAlpha = 0.35 + tw * 0.5;
         ctx.fillStyle = '#cfe4ff';
-        ctx.fillRect(sx, sy, st.s, st.s);
+        if (this.warp && layer.depth > 0.3) {
+          ctx.strokeStyle = '#9eb6e2';
+          ctx.lineWidth = st.s;
+          ctx.beginPath(); ctx.moveTo(sx, sy);
+          ctx.lineTo(sx - this.warpX * layer.depth * 18, sy - this.warpY * layer.depth * 18); ctx.stroke();
+        } else ctx.fillRect(sx, sy, st.s, st.s);
       }
     }
     ctx.globalAlpha = 1;

@@ -29,13 +29,34 @@ const HULL_TOP = [
   [-0.9, 0.0],   // tail centre (flat vertical rear edge)
 ];
 
-function shipHullPath(ctx, r) {
-  const n = HULL_TOP.length;
+// Top-half outlines in nose-to-tail order; all share the same layered renderer.
+export const SHIP_BLUEPRINTS = Object.freeze({
+  vanguard: HULL_TOP,
+  striker: [[1.65,0],[.4,-.12],[-.25,-.36],[-.75,-1.05],[-.9,-.85],[-.4,-.24],[-1,-.18],[-1,0]],
+  juggernaut: [[1.1,0],[.85,-.42],[.25,-.58],[-.35,-.92],[-1,-.92],[-1.12,-.55],[-1.15,-.38],[-1.15,0]],
+  tempest: [[1.6,0],[.5,-.14],[.2,-.25],[-.12,-1.2],[-.37,-1.1],[-.3,-.25],[-1.1,-.24],[-1.1,0]],
+  pyre: [[1.45,0],[.65,-.27],[.05,-.28],[-.45,-1],[-.85,-.72],[-.35,-.45],[-1.1,-.34],[-1.1,0]],
+  oracle: [[1.45,0],[.25,-.3],[.05,-.52],[-.5,-1.1],[-.38,-.55],[-.62,-.3],[-1,-.43],[-1,0]],
+  frostbite: [[1.4,0],[.75,-.38],[.1,-.28],[-.35,-1.02],[-.75,-.9],[-.65,-.42],[-1.15,-.3],[-1.15,0]],
+  basilisk: [[1.55,0],[.45,-.22],[.1,-.42],[-.6,-.83],[-.98,-.95],[-.68,-.32],[-1.2,-.22],[-1.2,0]],
+  demolisher: [[1.18,0],[.9,-.4],[.3,-.46],[-.2,-.8],[-1.1,-.8],[-.9,-.48],[-1.2,-.38],[-1.2,0]],
+  spectre: [[1.7,0],[.55,-.15],[.2,-.32],[-.55,-1.15],[-.45,-.58],[-.55,-.25],[-1.15,-.16],[-1.15,0]],
+  nova: [[1.5,0],[.55,-.24],[.12,-.32],[-.15,-1.05],[-.5,-.96],[-.38,-.36],[-1.05,-.4],[-1.05,0]],
+});
+
+export function resolveShipPalette(color, skin) {
+  const hull = skin === 'solarflare-skin' ? '#ff9a3c' : (color || '#51e9ff');
+  return { hull, accent: shade(hull, -0.5), highlight: shade(hull, 0.55), halo: skin === 'solarflare-skin' ? '#ffb448' : hull };
+}
+
+function shipHullPath(ctx, r, id) {
+  const points = SHIP_BLUEPRINTS[id] || HULL_TOP;
+  const n = points.length;
   ctx.beginPath();
-  ctx.moveTo(HULL_TOP[0][0] * r, HULL_TOP[0][1] * r);
-  for (let i = 1; i < n; i++) ctx.lineTo(HULL_TOP[i][0] * r, HULL_TOP[i][1] * r);
+  ctx.moveTo(points[0][0] * r, points[0][1] * r);
+  for (let i = 1; i < n; i++) ctx.lineTo(points[i][0] * r, points[i][1] * r);
   // Mirror the interior points back along the bottom (skip the shared nose/tail).
-  for (let i = n - 2; i >= 1; i--) ctx.lineTo(HULL_TOP[i][0] * r, -HULL_TOP[i][1] * r);
+  for (let i = n - 2; i >= 1; i--) ctx.lineTo(points[i][0] * r, -points[i][1] * r);
   ctx.closePath();
 }
 
@@ -53,9 +74,9 @@ function lamp(ctx, x, y, rad, color, glow = color) {
 // light, a tight specular hotspot, and a lower-right core-shadow / ambient
 // occlusion. Same recipe (and the same upper-left key light) as the enemy hulls.
 // All three gradient fills are feature-guarded, degrading to a no-op without them.
-function shadeHull(ctx, r, fill) {
+function shadeHull(ctx, r, fill, id) {
   ctx.save();
-  shipHullPath(ctx, r);
+  shipHullPath(ctx, r, id);
   ctx.clip();
   const box = r * 1.75, d = box * 2;
 
@@ -92,12 +113,12 @@ function shadeHull(ctx, r, fill) {
 // Bright rim light on the lit (upper-left) edge. The wide stroke is clipped to the
 // hull so only its inner half shows, and faded across the body so the shadowed
 // lower-right keeps its crisp edge. Flat-stroke fallback without gradients.
-function rimHull(ctx, r, fill) {
+function rimHull(ctx, r, fill, id) {
   const rim = shade(fill, 0.6);
   ctx.save();
-  shipHullPath(ctx, r);
+  shipHullPath(ctx, r, id);
   ctx.clip();
-  shipHullPath(ctx, r);
+  shipHullPath(ctx, r, id);
   ctx.lineJoin = 'round';
   ctx.lineWidth = Math.max(2, r * 0.3);
   if (typeof ctx.createLinearGradient === 'function') {
@@ -182,12 +203,9 @@ function drawCanopy(ctx, r) {
   ctx.restore();
 }
 
-// Paint the detailed 3D starfighter at the origin, pointing +x, sized to radius r.
-// Layering mirrors the enemy hulls: engine pods → glowing base fill → volumetric
-// shading → panel lines → cockpit canopy → rim light → crisp dark outline →
-// glowing exhaust ports (the brightest lights, on top).
-//   opts = { hull, accent, highlight, flash }
-export function drawShipBody(ctx, r, opts) {
+// Independently bakeable base hull. Callers can supply a hull palette without
+// changing the skin, cockpit, or hardpoint artwork.
+export function drawShipHull(ctx, r, opts) {
   const o = opts || {};
   const hull = o.hull || '#51e9ff';
   const accent = o.accent || shade(hull, -0.45);
@@ -199,16 +217,34 @@ export function drawShipBody(ctx, r, opts) {
   drawNacelles(ctx, r, accent, highlight, flash);
 
   // 1) Glowing base hull (bakes the outer bloom via shadowBlur).
-  shipHullPath(ctx, r);
+  shipHullPath(ctx, r, o.id);
   ctx.shadowColor = flash ? '#ffffff' : hull; ctx.shadowBlur = r * 0.8;
   ctx.fillStyle = body;
   ctx.fill();
   ctx.shadowBlur = 0;
 
   // 2) Volumetric form shading (upper-left key light).
-  shadeHull(ctx, r, body);
+  shadeHull(ctx, r, body, o.id);
 
-  // 3) Panel detailing: dark panel grooves + a bright central spine.
+  // Rim light along the lit edge.
+  rimHull(ctx, r, body, o.id);
+
+  // Crisp dark outline over the whole silhouette.
+  shipHullPath(ctx, r, o.id);
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(1.4, r * 0.1);
+  ctx.strokeStyle = 'rgba(4,7,18,0.92)';
+  ctx.stroke();
+}
+
+// Skin/accent overlay is baked independently so cosmetics can replace it while
+// reusing the hull, glass, and hardpoint layers.
+export function drawShipSkin(ctx, r, opts) {
+  const o = opts || {};
+  const accent = o.flash ? '#ffffff' : (o.accent || '#1d6f8f');
+  const highlight = o.flash ? '#ffffff' : (o.highlight || '#a8f6ff');
+
+  // Panel grooves and the bright central spine.
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.strokeStyle = withAlpha('#04070f', 0.5);
@@ -221,21 +257,131 @@ export function drawShipBody(ctx, r, opts) {
   ctx.lineWidth = Math.max(1, r * 0.04);
   ctx.beginPath(); ctx.moveTo(r * 1.15, 0); ctx.lineTo(-r * 0.6, 0); ctx.stroke();
 
-  // 4) Glowing cockpit canopy.
-  drawCanopy(ctx, r);
-
-  // 5) Rim light along the lit edge.
-  rimHull(ctx, r, body);
-
-  // 6) Crisp dark outline over the whole silhouette.
-  shipHullPath(ctx, r);
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = Math.max(1.4, r * 0.1);
-  ctx.strokeStyle = 'rgba(4,7,18,0.92)';
+  // Wing spars follow each blueprint's silhouette, keeping the panel layer
+  // distinctive even when every hull uses the same cosmetic material.
+  const outline = SHIP_BLUEPRINTS[o.id] || HULL_TOP;
+  ctx.strokeStyle = withAlpha(highlight, 0.65);
+  ctx.lineWidth = Math.max(1, r * 0.045);
+  ctx.beginPath();
+  for (const side of [-1, 1]) {
+    ctx.moveTo(r * 0.05, side * r * 0.18);
+    ctx.lineTo(outline[3][0] * r * 0.8, -side * outline[3][1] * r * 0.8);
+  }
   ctx.stroke();
 
-  // 7) Glowing exhaust ports — the brightest accents, on top.
+  ctx.save();
+  ctx.lineWidth = Math.max(1.5, r * 0.09);
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = withAlpha(highlight, 0.85);
+  ctx.fillStyle = withAlpha(accent, 0.82);
+  if (o.id === 'juggernaut') {
+    for (const side of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(r * 0.25, side * r * 0.1);
+      ctx.lineTo(r * 1.28, side * r * 0.02); ctx.lineTo(r * 0.72, side * r * 0.3);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+  } else if (o.id === 'pyre') {
+    ctx.beginPath(); ctx.moveTo(-r * 0.68, -r * 0.3); ctx.lineTo(-r * 1.05, -r * 0.52);
+    ctx.lineTo(-r * 0.85, -r * 0.2); ctx.moveTo(-r * 0.68, r * 0.3);
+    ctx.lineTo(-r * 1.05, r * 0.52); ctx.lineTo(-r * 0.85, r * 0.2); ctx.stroke();
+  } else if (o.id === 'oracle') {
+    ctx.setLineDash([r * 0.12, r * 0.08]);
+    ctx.beginPath(); ctx.ellipse(-r * 0.15, 0, r * 1.04, r * 0.58, -0.18, 0, TAU); ctx.stroke();
+    ctx.setLineDash([]);
+  } else if (o.id === 'frostbite') {
+    for (const side of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(-r * 0.12, side * r * 0.28);
+      ctx.lineTo(-r * 0.44, side * r * 0.84); ctx.lineTo(-r * 0.55, side * r * 0.75);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+  } else if (o.id === 'basilisk') {
+    for (const side of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(r * 0.85, side * r * 0.08);
+      ctx.lineTo(r * 1.5, side * r * 0.34); ctx.lineTo(r * 1.1, side * r * 0.02);
+      ctx.stroke();
+    }
+  } else if (o.id === 'spectre') {
+    ctx.globalAlpha = 0.45;
+    ctx.beginPath(); ctx.moveTo(r * 0.25, 0); ctx.lineTo(-r * 0.48, -r * 0.72);
+    ctx.lineTo(-r * 0.32, 0); ctx.lineTo(-r * 0.48, r * 0.72); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(r * 0.25, 0); ctx.lineTo(-r * 0.48, -r * 0.72);
+    ctx.moveTo(r * 0.25, 0); ctx.lineTo(-r * 0.48, r * 0.72); ctx.stroke();
+  } else if (o.id === 'demolisher') {
+    for (const side of [-1, 1]) {
+      ctx.fillRect(-r * 0.86, side * r * 0.32, r * 0.58, side * r * 0.2);
+      ctx.strokeRect(-r * 0.86, side * r * 0.32, r * 0.58, side * r * 0.2);
+    }
+  } else if (o.id === 'tempest') {
+    for (const side of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(r * 0.42, side * r * 0.08);
+      ctx.lineTo(r * 0.05, side * r * 0.26); ctx.lineTo(r * 0.26, side * r * 0.34);
+      ctx.lineTo(-r * 0.08, side * r * 0.52); ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  if (o.skin === 'solarflare-skin') {
+    ctx.save();
+    ctx.globalAlpha = o.flash ? 0.75 : 0.9;
+    ctx.fillStyle = '#ff5e20';
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(r * 0.08, side * r * 0.24);
+      ctx.lineTo(-r * 0.49, side * r * 0.77);
+      ctx.lineTo(-r * 0.61, side * r * 0.73);
+      ctx.lineTo(-r * 0.04, side * r * 0.2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#fff0bd';
+    ctx.lineWidth = Math.max(1, r * 0.045);
+    ctx.beginPath();
+    ctx.moveTo(r * 0.26, 0); ctx.lineTo(-r * 0.52, 0);
+    ctx.stroke();
+    ctx.restore();
+  } else {
+    ctx.strokeStyle = withAlpha(accent, 0.65);
+    ctx.lineWidth = Math.max(1, r * 0.035);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.12, -r * 0.3); ctx.lineTo(-r * 0.58, -r * 0.78);
+    ctx.moveTo(-r * 0.12, r * 0.3); ctx.lineTo(-r * 0.58, r * 0.78);
+    ctx.stroke();
+  }
+}
+
+// Separate layers can be replaced independently by a future skin or loadout.
+export function drawShipCockpit(ctx, r, opts = {}) {
+  drawCanopy(ctx, r);
+  if (opts.id === 'nova') {
+    const coreR = r * 0.11;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = opts.flash ? '#ffffff' : '#fff3a6';
+    ctx.beginPath(); ctx.arc(-r * 0.08, 0, coreR, 0, TAU); ctx.fill();
+    ctx.strokeStyle = withAlpha('#fff3a6', 0.8);
+    ctx.lineWidth = Math.max(1, r * 0.04);
+    for (let i = 0; i < 4; i++) {
+      ctx.beginPath(); ctx.moveTo(-r * 0.08 - coreR * 1.7, 0); ctx.lineTo(-r * 0.08 + coreR * 1.7, 0);
+      ctx.stroke();
+      ctx.rotate(Math.PI / 4);
+    }
+    ctx.restore();
+  }
+}
+
+export function drawShipHardpoints(ctx, r) {
   drawEnginePorts(ctx, r);
+  ctx.fillStyle = '#172535';
+  for (const side of [-1, 1]) {
+    ctx.fillRect(r * 0.35, side * r * 0.48 - r * 0.08, r * 0.45, r * 0.16);
+  }
+}
+
+export function drawShipBody(ctx, r, opts) {
+  drawShipHull(ctx, r, opts);
+  drawShipSkin(ctx, r, opts);
+  drawShipCockpit(ctx, r, opts);
+  drawShipHardpoints(ctx, r);
 }
 
 // A small 3D-shaded orb for the orbiting drones: a domed body lit from the

@@ -20,6 +20,9 @@ export class Camera {
     this.trauma = 0;
     this.shakeX = 0;
     this.shakeY = 0;
+    this.impulseX = 0; this.impulseY = 0;
+    this.impulseVX = 0; this.impulseVY = 0;
+    this.shakeScale = 1;
     this.zoom = 1;
     this._seed = Math.random() * 1000;
   }
@@ -28,6 +31,13 @@ export class Camera {
 
   addTrauma(amount) {
     this.trauma = clamp(this.trauma + amount / 20, 0, 1);
+  }
+
+  impulse(dx, dy, strength) {
+    const length = Math.hypot(dx, dy);
+    if (!length || this.shakeScale <= 0) return;
+    this.impulseVX += dx / length * strength * this.shakeScale;
+    this.impulseVY += dy / length * strength * this.shakeScale;
   }
 
   follow(tx, ty, dt) {
@@ -39,10 +49,18 @@ export class Camera {
     if (ARENA.w > this.w / this.zoom) this.x = clamp(this.x, halfW, ARENA.w - halfW);
     if (ARENA.h > this.h / this.zoom) this.y = clamp(this.y, halfH, ARENA.h - halfH);
 
-    const shake = this.trauma * this.trauma;
+    // Critically damped spring, integrated analytically for frame-rate independence.
+    const omega = 14, decay = Math.exp(-omega * dt);
+    const bx = this.impulseVX + omega * this.impulseX;
+    const by = this.impulseVY + omega * this.impulseY;
+    this.impulseX = (this.impulseX + bx * dt) * decay;
+    this.impulseY = (this.impulseY + by * dt) * decay;
+    this.impulseVX = (this.impulseVX - omega * bx * dt) * decay;
+    this.impulseVY = (this.impulseVY - omega * by * dt) * decay;
+    const shake = this.trauma * this.trauma * this.shakeScale;
     const t = performance.now() / 1000;
-    this.shakeX = (Math.sin(t * 47 + this._seed) + Math.sin(t * 31)) * 0.5 * shake * SHAKE_AMPLITUDE;
-    this.shakeY = (Math.cos(t * 41 + this._seed) + Math.sin(t * 29)) * 0.5 * shake * SHAKE_AMPLITUDE;
+    this.shakeX = (Math.sin(t * 47 + this._seed) + Math.sin(t * 31)) * 0.5 * shake * SHAKE_AMPLITUDE + this.impulseX * (this.shakeScale > 0 ? 1 : 0);
+    this.shakeY = (Math.cos(t * 41 + this._seed) + Math.sin(t * 29)) * 0.5 * shake * SHAKE_AMPLITUDE + this.impulseY * (this.shakeScale > 0 ? 1 : 0);
     this.trauma = Math.max(0, this.trauma - dt * 1.6);
   }
 

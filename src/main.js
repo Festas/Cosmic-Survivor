@@ -6,6 +6,7 @@ import { Store } from './engine/storage.js';
 import { createPlatform } from './engine/platform.js';
 import { rng } from './engine/utils.js';
 import { World } from './game/world.js';
+import { Renderer } from './game/renderer.js';
 import { RARITY } from './game/upgrades.js';
 import {
   t, dName, dDesc, dTag, dRisk, tReaction, translateEffect,
@@ -13,6 +14,7 @@ import {
 } from './engine/i18n.js';
 import { weaponDef } from './game/weapons.js';
 import { SHIPS, EARNABLE_SHIPS, shipById, DEFAULT_SHIP_ID } from './game/ships.js';
+import { drawShipBody, resolveShipPalette } from './game/shipArt.js';
 import { META_UPGRADES, metaCost } from './game/meta.js';
 import {
   SHOP_ITEMS, SHOP_PRODUCTS, SHOP_SECTIONS, shopSectionOf,
@@ -43,6 +45,7 @@ const store = Store;
 const platform = createPlatform();
 
 let world = new World({ viewW: window.innerWidth, viewH: window.innerHeight, audio, store, rng });
+const renderer = new Renderer(world);
 let started = false;
 let paused = false;
 let lastMultTier = 1;
@@ -52,6 +55,7 @@ let banishMode = false;
 // ------------------------------------------------------------- canvas size
 function resize() {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
+  renderer.setDpr(dpr);
   const w = window.innerWidth;
   const h = window.innerHeight;
   canvas.width = Math.floor(w * dpr);
@@ -110,7 +114,10 @@ function applySettingsToUI() {
   const s = store.getSettings();
   for (const id of ['opt-music', 'opt-music2']) if ($(id)) $(id).checked = s.music;
   for (const id of ['opt-sfx', 'opt-sfx2']) if ($(id)) $(id).checked = !s.muted;
-  for (const id of ['opt-shake', 'opt-shake2']) if ($(id)) $(id).checked = s.shake;
+  for (const id of ['opt-shake', 'opt-shake2']) if ($(id)) $(id).value = s.shakeLevel;
+  for (const id of ['opt-flash', 'opt-flash2']) if ($(id)) $(id).checked = s.reducedFlash;
+  for (const id of ['opt-damage', 'opt-damage2']) if ($(id)) $(id).checked = s.damageNumbers;
+  for (const id of ['opt-projectiles', 'opt-projectiles2']) if ($(id)) $(id).value = s.projectileOpacity;
 }
 function wireSetting(ids, key, fn) {
   for (const id of ids) {
@@ -124,7 +131,19 @@ function wireSetting(ids, key, fn) {
 }
 wireSetting(['opt-music', 'opt-music2'], 'music', (v) => { store.setSetting('music', v); audio.setMusic(v); });
 wireSetting(['opt-sfx', 'opt-sfx2'], 'muted', (v) => { store.setSetting('muted', !v); audio.setMuted(!v); });
-wireSetting(['opt-shake', 'opt-shake2'], 'shake', (v) => { store.setSetting('shake', v); });
+wireSetting(['opt-flash', 'opt-flash2'], 'reducedFlash', (v) => store.setSetting('reducedFlash', v));
+wireSetting(['opt-damage', 'opt-damage2'], 'damageNumbers', (v) => store.setSetting('damageNumbers', v));
+for (const [ids, key] of [
+  [['opt-shake', 'opt-shake2'], 'shakeLevel'],
+  [['opt-projectiles', 'opt-projectiles2'], 'projectileOpacity'],
+]) {
+  for (const id of ids) $(id)?.addEventListener('change', (event) => {
+    const value = event.target.value;
+    store.setSetting(key, value);
+    if (key === 'shakeLevel') store.setSetting('shake', value !== 'off');
+    applySettingsToUI();
+  });
+}
 
 // ------------------------------------------------------------- language (i18n)
 // Apply all static markup translations: elements tagged with data-i18n* get their
@@ -366,6 +385,30 @@ function shopButton(label, { disabled = false, onClick, aria } = {}) {
   return b;
 }
 
+// Static canvas previews use the very same procedural layers as gameplay.
+function shipPreview(ship, cosmetics = {}) {
+  const canvas = document.createElement('canvas');
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(120 * dpr); canvas.height = Math.round(72 * dpr);
+  canvas.style.width = '120px'; canvas.style.height = '72px';
+  canvas.setAttribute('aria-hidden', 'true');
+  const g = canvas.getContext('2d');
+  if (!g) return canvas;
+  g.scale(dpr, dpr);
+  g.translate(68, 36);
+  if (cosmetics.trail === 'aurora') {
+    for (let i = 0; i < 4; i++) {
+      g.strokeStyle = ['#5cffb8', '#5cc8ff', '#b07cff', '#ff7cd8'][i];
+      g.globalAlpha = 0.65; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(-20, (i - 1.5) * 4); g.lineTo(-62, (i - 1.5) * 6); g.stroke();
+    }
+    g.globalAlpha = 1;
+  }
+  const pal = resolveShipPalette(ship.color, cosmetics.skin);
+  drawShipBody(g, 19, { ...pal, id: ship.id, skin: cosmetics.skin });
+  return canvas;
+}
+
 function productCard(product) {
   const data = store.get();
   const section = shopSectionOf(product);
@@ -378,6 +421,12 @@ function productCard(product) {
   const detail = document.createElement('p');
   detail.textContent = t(`shop.product.${product.id}.desc`);
   card.append(heading, detail);
+  if (section === 'cosmetics' || product.id === 'unlock-nova') {
+    const ship = shipById(product.id === 'unlock-nova' ? 'nova' : store.getSelectedShip());
+    const cosmetics = { ...store.getEquippedCosmetics() };
+    if (product.slot) cosmetics[product.slot] = product.cosmetic;
+    card.append(shipPreview(ship, cosmetics));
+  }
 
   let action;
   if (section === 'cosmetics' && owned) {
@@ -592,6 +641,7 @@ function renderShips() {
       <div class="ship-desc">${dDesc('ships', ship)}</div>
       <div class="ship-weapon">${t('ship.starter', { weapon: `<b>${def ? dName('weapons', def) : ship.weapon}</b>` })}</div>
       <div class="ship-action">${action}</div>`;
+    card.insertBefore(shipPreview(ship, store.getEquippedCosmetics()), card.firstChild);
     const selectBtn = card.querySelector('.ship-select');
     const unlockBtn = card.querySelector('.ship-unlock');
     const shopBtn = card.querySelector('.ship-shop');
@@ -1626,13 +1676,13 @@ function frame(now) {
       }
       world.update(dt, cmd);
     }
-    world.render(ctx);
+    renderer.render(ctx);
     updateHud();
   } else {
     // idle attract render behind the start menu
     world.camera.follow(world.player.x, world.player.y, dt);
     world.background.update(dt);
-    world.render(ctx);
+    renderer.render(ctx);
   }
 
   updateTouch();

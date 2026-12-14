@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { drawShipBody, drawDroneBody } from '../src/game/shipArt.js';
+import { drawShipBody, drawShipHull, drawShipSkin, drawShipCockpit, drawShipHardpoints, drawDroneBody } from '../src/game/shipArt.js';
+import { SHIPS } from '../src/game/ships.js';
 
 // Minimal 2D-context mock mirroring tests/enemyArt.test.mjs: records method calls
 // and swallows property writes so the pure art routines can run without a canvas.
@@ -16,6 +17,7 @@ function mockCtx({ gradients = true } = {}) {
     arc: rec('arc'), ellipse: rec('ellipse'),
     fill: rec('fill'), stroke: rec('stroke'),
     fillRect: rec('fillRect'), strokeRect: rec('strokeRect'),
+    setLineDash: rec('setLineDash'),
     save: rec('save'), restore: rec('restore'),
     translate: rec('translate'), scale: rec('scale'), rotate: rec('rotate'), clip: rec('clip'),
   };
@@ -27,6 +29,33 @@ function mockCtx({ gradients = true } = {}) {
 }
 
 const RADII = [6, 15, 24, 48];
+
+test('ship hull, skin, cockpit and hardpoints can be baked independently', () => {
+  for (const layer of [drawShipHull, drawShipSkin, drawShipCockpit, drawShipHardpoints]) {
+    const ctx = mockCtx();
+    layer(ctx, 15, { hull: '#ff9a3c', accent: '#803000', highlight: '#ffdd99' });
+    assert.ok((ctx.calls.fill || 0) + (ctx.calls.stroke || 0) >= 1);
+  }
+});
+
+test('Solarflare skin adds its own accent geometry', () => {
+  const plain = mockCtx();
+  const solarflare = mockCtx();
+  drawShipSkin(plain, 15, { accent: '#803000', highlight: '#ffdd99' });
+  drawShipSkin(solarflare, 15, { accent: '#803000', highlight: '#ffdd99', skin: 'solarflare-skin' });
+  assert.ok((solarflare.calls.fill || 0) > (plain.calls.fill || 0));
+});
+
+test('all ship blueprints render their independent layers without throwing', () => {
+  for (const ship of SHIPS) {
+    const ctx = mockCtx();
+    assert.doesNotThrow(() => drawShipBody(ctx, 19, {
+      id: ship.id, hull: ship.color, accent: '#803000', highlight: '#ffdd99',
+      skin: ship.id === 'vanguard' ? 'solarflare-skin' : null,
+    }), `${ship.id} blueprint`);
+    assert.ok(ctx.calls.fill > 0, `${ship.id} paints hull detail`);
+  }
+});
 
 test('drawShipBody renders at a range of radii and both flash states (gradient + no-gradient ctx)', () => {
   for (const gradients of [true, false]) {

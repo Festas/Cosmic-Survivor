@@ -1,5 +1,5 @@
 // world.js — the game simulation: entities, collisions, director, singularity,
-// reactions, leveling, scoring and rendering. Coordinates the whole run.
+// reactions, leveling and scoring. Coordinates the whole run.
 
 import {
   ARENA, COLORS, PLAYER, SINGULARITY, DASH, COMBO, ELITE, WAVE,
@@ -11,13 +11,10 @@ import {
 } from '../engine/utils.js';
 import { Camera } from '../engine/camera.js';
 import { Particles } from '../engine/particles.js';
-import { glowSprite } from '../engine/sprites.js';
-import { paletteFor, drawEnemyBody, drawBossCore, isUpright, enemyPath, withAlpha } from './enemyArt.js';
-import { drawShipBody, drawDroneBody } from './shipArt.js';
 import { Player } from './player.js';
 import { ENEMY_TYPES, BOSS_TYPES, pickEnemyType, packSize, rollElite } from './enemies.js';
 import { THEMES, themeIndexForWave, bossKeyForWave, bossTierForWave, pickFromRoster } from './waves.js';
-import { createStatus, applyElement, tickStatus, dominantElement, ELEMENTS } from './elements.js';
+import { createStatus, applyElement, tickStatus, ELEMENTS } from './elements.js';
 import { t, dName, tReaction } from '../engine/i18n.js';
 import { draftUpgrades } from './upgrades.js';
 import { weaponDef, addOrLevelWeapon, evolveWeapon, createWeaponInst } from './weapons.js';
@@ -26,6 +23,13 @@ import { shipById, DEFAULT_SHIP_ID } from './ships.js';
 import { computeMetaBonus, createMetaBonus, stardustForRun } from './meta.js';
 import { applyIdleBonus, nebulaForRun } from './idle.js';
 import { computeDirectiveEffect, createDirectiveEffect } from './modifiers.js';
+
+const REACTION_MOTIFS = {
+  Shatter: ['shard'], Overload: ['lightning'], Superconduct: ['shard', 'lightning'],
+  Collapse: ['ribbon'], 'Black Ice': ['shard', 'ribbon'], 'Ion Storm': ['lightning', 'ribbon'],
+  Combust: ['bubble', 'spark'], Frostbite: ['bubble', 'shard'],
+  Electrolysis: ['bubble', 'lightning'], Dissolve: ['bubble', 'ribbon'],
+};
 
 // Lightweight uniform spatial grid for enemy broad-phase queries.
 // Cells are addressed with packed integer keys (instead of string keys) to cut
@@ -64,7 +68,7 @@ class Grid {
 
 // Cosmetic palettes (Shop cosmetics): Solarflare hull skin and Aurora trail.
 const SOLARFLARE_HULL = '#ff9a3c';
-export const AURORA_COLORS = ['#5cffb8', '#5cc8ff', '#b07cff', '#ff7cd8'];
+export const AURORA_COLORS = ['#50e8ff', '#b07cff', '#5cffb8'];
 
 export class World {
   constructor({ viewW, viewH, audio, store, rng }) {
@@ -79,10 +83,6 @@ export class World {
     this.background = new Background();
     this.grid = new Grid(80);
     this._q = [];
-    // Reused per-frame buffer of on-screen elites, so their marker rings can be
-    // drawn in a dedicated pass *above* the enemy-bullet layer (readability)
-    // without a second cull/scan or per-frame allocation.
-    this._eliteFrame = [];
     // Floating damage numbers are pooled and merged (see addDamageText): during a
     // boss fight the player can land hundreds of hits/second, and spawning a fresh
     // rising number per hit was a major render + GC cost.
@@ -121,6 +121,10 @@ export class World {
 
     this.camera.x = this.player.x;
     this.camera.y = this.player.y;
+    this.camera.trauma = 0;
+    this.camera.shakeX = this.camera.shakeY = 0;
+    this.camera.impulseX = this.camera.impulseY = 0;
+    this.camera.impulseVX = this.camera.impulseVY = 0;
     this.enemies = [];
     this.bullets = [];
     this.enemyBullets = [];
@@ -161,6 +165,9 @@ export class World {
     this.bulletTime = 0;
     this.bulletTimeScale = 1;
     this.hitStop = 0;
+    this.hitStopCooldown = 0;
+    this.afterimages = [];
+    this.shockwaves = [];
 
     this.state = 'playing'; // playing | levelup | gameover
     this.pendingChoices = null;
@@ -208,8 +215,21 @@ export class World {
   get threat() { return Math.floor(this.elapsed / 30) + 1; }
 
   // -------------------------------------------------------- time control
-  shake(a) { if (this.store?.getSettings().shake !== false) this.camera.addTrauma(a); }
-  hitStopFor(t) { this.hitStop = Math.max(this.hitStop, t); }
+  shake(a) { if (this.shakeScale() > 0) this.camera.addTrauma(a); }
+  shakeScale() {
+    const s = this.store?.getSettings();
+    return s?.shakeLevel === 'off' || (s?.shakeLevel == null && s?.shake === false) ? 0 : s?.shakeLevel === 'low' ? 0.35 : 1;
+  }
+  impulse(dx, dy, strength) {
+    this.camera.shakeScale = this.shakeScale();
+    this.camera.impulse(dx, dy, strength);
+  }
+  hitStopFor(t) {
+    if (this.store?.getSettings().reducedFlash || this.hitStopCooldown > 0) return false;
+    this.hitStop = clamp(t, 0.02, 0.045);
+    this.hitStopCooldown = 0.25;
+    return true;
+  }
   requestBulletTime(scale, dur) { this.bulletTimeScale = scale; this.bulletTime = Math.max(this.bulletTime, dur); }
 
   // -------------------------------------------------------- spawning
@@ -441,6 +461,17 @@ export class World {
   // -------------------------------------------------------- bullets
   spawnBullet(x, y, angle, opts = {}) {
     const s = this.player.stats;
+    // Only center-fired player projectiles use the hull hardpoints; drones and
+    // weapons with their own launch positions retain their existing origin.
+    const p = this.player;
+    if (!opts.drone && x === p.x && y === p.y) {
+      p._muzzleSide = -(p._muzzleSide || -1);
+      const ca = Math.cos(p.aimAngle), sa = Math.sin(p.aimAngle);
+      x += p.radius * (0.8 * ca - 0.48 * p._muzzleSide * sa);
+      y += p.radius * (0.8 * sa + 0.48 * p._muzzleSide * ca);
+      p.muzzleFlash = 0.09;
+      p.muzzleFlashes.push({ x, y, angle, life: 0.09 });
+    }
     const speed = (opts.speed ?? s.bulletSpeed) * (s.projectileSpeedMul || 1);
     this.bullets.push({
       x, y,
@@ -476,6 +507,8 @@ export class World {
   }
 
   muzzle(x, y, angle) {
+    this.player.muzzleFlash = 0.09;
+    this.player.muzzleFlashes.push({ x, y, angle, life: 0.09 });
     for (let i = 0; i < 3; i++) {
       this.particles.spawn(x, y, COLORS.player, { angle: angle + randRange(-0.3, 0.3), speed: 260, life: 0.18, size: 2, budget: 320 });
     }
@@ -483,6 +516,20 @@ export class World {
 
   spawnDashTrail(x, y) {
     this.particles.spawn(x, y, COLORS.playerGlow, { speed: 20, life: 0.35, size: 7, drag: 0.8 });
+    this.particles.spawn(x, y, COLORS.void, { vx: -this.player.dashDirX * 100, vy: -this.player.dashDirY * 100, life: 0.3, size: 3, shape: 'ribbon', budget: 400 });
+    const p = this.player;
+    const startX = Number.isFinite(p.dashOriginX) ? p.dashOriginX : x;
+    const startY = Number.isFinite(p.dashOriginY) ? p.dashOriginY : y;
+    this.afterimages.length = 0;
+    for (let i = 0; i < 6; i++) {
+      const t = 1 - i / 6;
+      this.afterimages.push({
+        x: startX + (x - startX) * t,
+        y: startY + (y - startY) * t,
+        angle: p.aimAngle,
+        life: 0.28 * (1 - i * 0.08),
+      });
+    }
   }
 
   // -------------------------------------------------------- damage helpers
@@ -496,7 +543,7 @@ export class World {
       e.kx += Math.cos(a) * opts.knockback;
       e.ky += Math.sin(a) * opts.knockback;
     }
-    if (opts.text !== false) {
+    if (opts.text !== false && this.store?.getSettings().damageNumbers !== false) {
       this.addDamageText(e, rounded, opts.crit ? COLORS.gold : (opts.color || COLORS.white), opts.crit ? 20 : 14);
     }
     if (opts.crit) this.audio?.play('crit'); else if (opts.source === 'bullet') this.audio?.play('hit');
@@ -538,9 +585,16 @@ export class World {
     const col = e.color;
     this.particles.burst(e.x, e.y, col, e.boss ? 80 : (e.massive ? 26 : 12), { speed: e.boss ? 420 : 220, life: 0.6, size: e.boss ? 4 : 3 });
     this.particles.burst(e.x, e.y, COLORS.white, e.boss ? 20 : 4, { speed: 160, life: 0.3, size: 2 });
+    const debrisAngle = opts.angle ?? Math.atan2(e.vy || 0, e.vx || 1);
+    for (let i = 0; i < (e.boss ? 12 : 3); i++) {
+      this.particles.spawn(e.x, e.y, col, { angle: debrisAngle + randRange(-0.7, 0.7), speed: 200, life: 0.6, size: 3, shape: 'spark', budget: 250 });
+    }
     this.shake(e.boss ? 24 : (e.massive ? 6 : 2));
     this.audio?.play(e.boss ? 'implode' : 'explode');
-    if (e.massive || e.boss) this.hitStopFor(e.boss ? 0.14 : 0.05);
+    if (e.elite || e.boss) {
+      this.hitStopFor(e.boss ? 0.045 : 0.03);
+      this.impulse(this.player.x - e.x, this.player.y - e.y, e.boss ? 180 : 90);
+    }
 
     // XP orbs
     const orbCount = e.boss ? 40 : (e.massive ? 6 : (e.xp > 1 ? e.xp : 1));
@@ -568,6 +622,7 @@ export class World {
     this.particles.burst(x, y, color, 30, { speed: 420, life: 0.5, size: 4 });
     this.particles.burst(x, y, COLORS.white, 8, { speed: 220, life: 0.3 });
     this.shake(8);
+    this.impulse(this.player.x - x, this.player.y - y, 80);
     this.audio?.play('explode');
     this.damageEnemiesInRadius(x, y, r, dmg, { source: 'explosion', color, knockback: 200 });
   }
@@ -584,7 +639,22 @@ export class World {
     this.addText(x, y - 30, tReaction(r.name).toUpperCase(), r.color, 18);
     this.audio?.play('reaction');
     this.particles.burst(x, y, r.color, 12, { speed: 300, life: 0.5, size: 3, budget: 360 });
+    // Each pairing combines its own visual motifs without adding simulation state.
+    for (const shape of REACTION_MOTIFS[r.name] || []) {
+      if (shape === 'ribbon') {
+        for (let i = 0; i < 10; i++) {
+          const a = i * TAU / 10, radius = (r.radius || 100) * 0.65;
+          this.particles.spawn(x + Math.cos(a) * radius, y + Math.sin(a) * radius, COLORS.void,
+            { vx: -Math.cos(a) * 190, vy: -Math.sin(a) * 190, life: 0.55, size: 4, shape, budget: 300 });
+        }
+      } else {
+        const color = shape === 'shard' ? COLORS.cryo : shape === 'lightning' ? COLORS.shock : r.color;
+        this.particles.burst(x, y, color, 10, { speed: 220, life: 0.55, size: 4, shape, budget: 300 });
+      }
+    }
     this.flash = Math.max(this.flash, 0.18);
+    if (r.damage >= 60) this.hitStopFor(0.025);
+    if (r.damage >= 60) this.impulse(this.player.x - x, this.player.y - y, 60);
     if (r.type === 'burst' || r.type === 'field') {
       this.explodeReaction(x, y, (r.radius || 100), (r.damage || 30) * mult, r.color, r.knockback || 120);
     }
@@ -632,7 +702,7 @@ export class World {
       const t = i / seg;
       const px = lerp(x1, x2, t) + randRange(-8, 8);
       const py = lerp(y1, y2, t) + randRange(-8, 8);
-      this.particles.spawn(px, py, color, { speed: 20, life: 0.22, size: 2.5, budget: 300 });
+      this.particles.spawn(px, py, color, { speed: 20, life: 0.22, size: 2.5, shape: 'lightning', budget: 300 });
     }
   }
 
@@ -711,7 +781,10 @@ export class World {
   implode(sg) {
     this.audio?.play('implode');
     this.shake(22);
-    this.hitStopFor(0.08);
+    this.hitStopFor(0.04);
+    this.impulse(this.player.x - sg.x, this.player.y - sg.y, 160);
+    this.shockwaves.push({ x: sg.x, y: sg.y, radius: sg.implosionRadius, life: 0.45, maxLife: 0.45, color: COLORS.void });
+    if (this.shockwaves.length > 12) this.shockwaves.shift();
     this.flash = Math.max(this.flash, 0.4);
     this.particles.burst(sg.x, sg.y, COLORS.void, 60, { speed: 520, life: 0.7, size: 4 });
     this.particles.burst(sg.x, sg.y, COLORS.white, 20, { speed: 320, life: 0.4 });
@@ -853,12 +926,20 @@ export class World {
   // ========================================================= UPDATE
   update(dt, cmd) {
     if (this.state !== 'playing') return;
-    // time scaling: hit-stop then bullet-time
-    let ts = 1;
-    if (this.hitStop > 0) { this.hitStop -= dt; ts = 0.0; }
-    else if (this.bulletTime > 0) { this.bulletTime -= dt; ts = this.bulletTimeScale; }
-    this.timeScale = ts;
-    const sdt = dt * ts;
+    this.hitStopCooldown = Math.max(0, this.hitStopCooldown - dt);
+    if (this.hitStopCooldown < 1e-9) this.hitStopCooldown = 0;
+    if (this.store?.getSettings().reducedFlash) this.hitStop = 0;
+    // Consume only the frozen fraction of a frame, then resume normally.
+    const frozen = Math.min(dt, Math.max(0, this.hitStop));
+    this.hitStop = Math.max(0, this.hitStop - frozen);
+    const available = dt - frozen;
+    let sdt = available;
+    if (this.bulletTime > 0) {
+      const slowed = Math.min(available, this.bulletTime);
+      this.bulletTime -= slowed;
+      sdt = available - slowed + slowed * this.bulletTimeScale;
+    }
+    this.timeScale = dt > 0 ? sdt / dt : 1;
 
     this.flash = Math.max(0, this.flash - dt * 2);
 
@@ -872,7 +953,16 @@ export class World {
     if (this.comboTimer > 0) { this.comboTimer -= dt; if (this.comboTimer <= 0) this.streak = 0; }
 
     this.particles.update(dt);
-    this.background.update(dt, this.player.vx, this.player.vy);
+    for (let i = this.afterimages.length - 1; i >= 0; i--) {
+      this.afterimages[i].life -= dt;
+      if (this.afterimages[i].life <= 0) this.afterimages.splice(i, 1);
+    }
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      this.shockwaves[i].life -= dt;
+      if (this.shockwaves[i].life <= 0) this.shockwaves.splice(i, 1);
+    }
+    this.background.update(dt, this.player.dashing, this.player.overdriveTime > 0, this.player.dashDirX, this.player.dashDirY);
+    this.camera.shakeScale = this.shakeScale();
     this.camera.follow(this.player.x, this.player.y, dt);
 
     if (!this.player.alive && this.state === 'playing') {
@@ -933,7 +1023,7 @@ export class World {
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       if (!e.alive) { this.enemies.splice(i, 1); continue; }
-      e.hitFlash = Math.max(0, e.hitFlash - dt * 4);
+      e.hitFlash = Math.max(0, e.hitFlash - dt * 30);
       e.spin += dt;
 
       const eff = tickStatus(e.status, dt);
@@ -1121,7 +1211,8 @@ export class World {
     const col = AURORA_COLORS[(this._auroraT >> 1) % AURORA_COLORS.length];
     // Drift opposite to travel so the ribbon streams behind the ship.
     this.particles.spawn(p.x, p.y, col, {
-      vx: -mx / dt * 0.05, vy: -my / dt * 0.05, life: 0.55, size: 3.2, drag: 0.9, budget: 500,
+      vx: -mx / dt * 0.05, vy: -my / dt * 0.05, life: 0.55, size: 4.2, drag: 0.9,
+      shape: 'ribbon', budget: 500, layer: 'under',
     });
   }
 
@@ -1165,500 +1256,6 @@ export class World {
     }
 
     if (this.onGameOver) this.onGameOver(summary);
-  }
-
-  // ========================================================= RENDER
-  render(ctx) {
-    const cam = this.camera;
-    this.background.render(ctx, cam, this.viewW, this.viewH);
-
-    cam.begin(ctx);
-    this.drawArena(ctx);
-    this.drawSingularities(ctx, 'under');
-    this.drawOrbs(ctx);
-    this.drawPickups(ctx);
-    this.drawEnemies(ctx);
-    this.drawEnemyBullets(ctx);
-    this.drawEliteRings(ctx);
-    this.drawPlayer(ctx);
-    this.drawBullets(ctx);
-    this.particles.render(ctx, this.camera.viewBounds(40));
-    this.drawSingularities(ctx, 'over');
-    this.drawTexts(ctx);
-    cam.end(ctx);
-
-    this.drawVignette(ctx);
-  }
-
-  drawArena(ctx) {
-    const b = this.camera.viewBounds(40);
-    ctx.strokeStyle = COLORS.grid;
-    ctx.lineWidth = 1;
-    const step = 80;
-    ctx.beginPath();
-    for (let x = Math.floor(b.minX / step) * step; x < b.maxX; x += step) {
-      if (x < 0 || x > ARENA.w) continue;
-      ctx.moveTo(x, Math.max(0, b.minY)); ctx.lineTo(x, Math.min(ARENA.h, b.maxY));
-    }
-    for (let y = Math.floor(b.minY / step) * step; y < b.maxY; y += step) {
-      if (y < 0 || y > ARENA.h) continue;
-      ctx.moveTo(Math.max(0, b.minX), y); ctx.lineTo(Math.min(ARENA.w, b.maxX), y);
-    }
-    ctx.stroke();
-    // arena border glow
-    ctx.strokeStyle = 'rgba(80,233,255,0.25)';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(0, 0, ARENA.w, ARENA.h);
-  }
-
-  drawPlayer(ctx) {
-    const p = this.player;
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    // thrust flame (live, additive) — reads p.thrust / p.faceAngle, same feel.
-    if (p.thrust > 0.1 && !p.dashing) {
-      ctx.save();
-      ctx.rotate(p.faceAngle);
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.fillStyle = COLORS.thrust;
-      ctx.globalAlpha = p.thrust;
-      ctx.beginPath();
-      ctx.moveTo(-p.radius, -5); ctx.lineTo(-p.radius - 14 - Math.random() * 8, 0); ctx.lineTo(-p.radius, 5);
-      ctx.fill();
-      ctx.restore();
-    }
-    // invuln blink (skipped while dashing, which has its own look).
-    ctx.globalAlpha = p.invuln > 0 && !p.dashing ? (Math.sin(performance.now() / 40) * 0.3 + 0.6) : 1;
-
-    // Cached 3D hull sprite: the detailed, lit starfighter is baked once per ship
-    // colour / radius / hit-flash state (its glow + volumetric shading cost nothing
-    // per frame) and blitted rotated to the aim angle.
-    const hull = p.shipColor || COLORS.player;
-    const flash = p.hitFlash > 0;
-    const r = p.radius;
-    const pal = paletteFor(hull);
-    const spr = glowSprite(
-      'ship|' + hull + '|' + (flash ? 1 : 0) + '|' + r,
-      r * 1.75, Math.ceil(r * 0.9),
-      (g) => drawShipBody(g, r, { hull, accent: pal.accent, highlight: pal.highlight, flash }),
-    );
-
-    ctx.rotate(p.aimAngle);
-    // Dash: an extra additive bloom for the "bigger glow" dash feel (live).
-    if (p.dashing) {
-      const glow = p.shipColor || COLORS.playerGlow;
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      if (typeof ctx.createRadialGradient === 'function') {
-        const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 2.4);
-        g.addColorStop(0, withAlpha(glow, 0.5));
-        g.addColorStop(1, withAlpha(glow, 0));
-        ctx.fillStyle = g;
-      } else {
-        ctx.fillStyle = withAlpha(glow, 0.25);
-      }
-      ctx.beginPath(); ctx.arc(0, 0, r * 2.4, 0, TAU); ctx.fill();
-      ctx.restore();
-    }
-    if (spr) ctx.drawImage(spr.canvas, -spr.off, -spr.off);
-    else drawShipBody(ctx, r, { hull, accent: pal.accent, highlight: pal.highlight, flash });
-
-    // Crisp live cockpit glow over the baked canopy for extra sparkle.
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.shadowColor = '#eafcff'; ctx.shadowBlur = 6;
-    ctx.fillStyle = '#eafcff';
-    ctx.beginPath(); ctx.arc(r * 0.42, 0, Math.max(2, r * 0.18), 0, TAU); ctx.fill();
-    ctx.restore();
-    ctx.restore();
-
-    // drones — small cached 3D orb sprites (domed, lit from the upper-left).
-    for (const d of p.drones) {
-      if (d.x === undefined) continue;
-      const dr = 5;
-      const dspr = glowSprite(
-        'drone|' + COLORS.cryo + '|' + dr,
-        dr * 1.6, Math.ceil(dr * 0.9),
-        (g) => drawDroneBody(g, dr, { hull: COLORS.cryo }),
-      );
-      ctx.save();
-      ctx.translate(d.x, d.y);
-      if (dspr) ctx.drawImage(dspr.canvas, -dspr.off, -dspr.off);
-      else drawDroneBody(ctx, dr, { hull: COLORS.cryo });
-      ctx.restore();
-    }
-  }
-
-  drawEnemies(ctx) {
-    // Cull to the visible viewport (plus a margin for the largest boss + glow)
-    // so off-screen enemies cost nothing, and blit cached glow sprites instead
-    // of paying ctx.shadowBlur per enemy every frame. The detailed, static hull
-    // is baked once per shape/colour/radius (drawEnemyBody); only the boss energy
-    // core is animated live below.
-    const b = this.camera.viewBounds(160);
-    const elites = this._eliteFrame;
-    elites.length = 0;
-    const now = (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
-    for (const e of this.enemies) {
-      if (!e.alive) continue;
-      if (e.x < b.minX || e.x > b.maxX || e.y < b.minY || e.y > b.maxY) continue;
-      const dom = dominantElement(e.status);
-      let fill = e.hitFlash > 0 ? '#ffffff' : e.color;
-      if (e.status.freeze > 0) fill = COLORS.cryo;
-      const glowColor = dom ? dom.color : e.color;
-      const blur = dom ? 14 : (e.boss ? 24 : 6);
-      const shape = e.type.shape;
-      const r = e.radius;
-      // Ascension tier drives the boss art escalation; 1 for everything non-boss
-      // and for the first roster cycle. Baked into the sprite key so a tier-2 boss
-      // never reuses the tier-1 cached sprite.
-      const tier = e.bossTier || 1;
-      // Plating/rim/eye palette derives from the enemy's own base colour (not the
-      // possibly white/cryo `fill`), so it stays stable through hit-flash/freeze.
-      const pal = paletteFor(e.color);
-      const spr = glowSprite(
-        'e|' + shape + '|' + r + '|' + fill + '|' + glowColor + '|' + blur + '|' + e.color + '|' + tier,
-        r, blur,
-        (g) => drawEnemyBody(g, shape, r, { fill, glow: glowColor, blur, accent: pal.accent, highlight: pal.highlight, eye: pal.eye, tier }),
-      );
-      ctx.save();
-      ctx.translate(e.x, e.y);
-      // Pixel invaders, saucers and bosses read as upright craft; faceted shapes
-      // keep their per-spawn tilt (and bosses' slow spin) for variety.
-      if (!isUpright(shape)) ctx.rotate(e.spin * (e.massive ? 0.3 : 1));
-      if (spr) {
-        ctx.drawImage(spr.canvas, -spr.off, -spr.off);
-      } else {
-        drawEnemyBody(ctx, shape, r, { fill, glow: glowColor, blur, accent: pal.accent, highlight: pal.highlight, eye: pal.eye, tier });
-      }
-      // Live animated energy core makes the boss fight feel epic. Only a couple of
-      // bosses are ever on screen, so this per-frame glow is negligible.
-      if (e.boss) {
-        // Random per-boss phase so multiple bosses don't pulse in lockstep.
-        if (e._coreT === undefined) e._coreT = rand() * 6;
-        drawBossCore(ctx, r, { time: now + e._coreT, color: e.color, ring: pal.highlight, tier });
-      }
-      ctx.restore();
-
-      // Defer the elite marker ring to drawEliteRings() so it lands on top of the
-      // enemy-bullet layer and always reads as an at-a-glance threat cue.
-      if (e.elite) elites.push(e);
-
-      if (e.boss) this.drawBossBar(ctx, e);
-      else if (e.maxHp > 60 && e.hp < e.maxHp) this.drawHpBar(ctx, e);
-      // Telegraph cue for a charging boss special, drawn over the body so the
-      // player can read the incoming attack and pre-position a dodge.
-      if (e.tele && e.tele.t > 0) this.drawTelegraph(ctx, e);
-    }
-  }
-
-  // Draw the warning for a boss's charging special: a pulsing ring that tightens
-  // onto the boss as the attack charges, a radial "charge meter" arc, and — for
-  // aimed specials — a lance pointing at the player so the threat direction is
-  // unmistakable. Purely cosmetic; the fire itself happens in enemies.bossThink.
-  drawTelegraph(ctx, e) {
-    const tl = e.tele;
-    const k = clamp(1 - Math.max(0, tl.t) / (tl.dur || 1), 0, 1); // 0 -> 1 as it charges
-    const col = tl.color || COLORS.danger;
-    const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    // Pulsing warning ring that closes in on the boss.
-    const rr = e.radius * (1.15 + (1 - k) * 1.7);
-    ctx.strokeStyle = withAlpha(col, 0.45 + 0.4 * (0.5 + 0.5 * Math.sin(now / 60)));
-    ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(e.x, e.y, rr, 0, TAU); ctx.stroke();
-    // Charge meter: an arc that fills clockwise as the windup completes.
-    ctx.strokeStyle = withAlpha(col, 0.95);
-    ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.arc(e.x, e.y, e.radius + 10, -Math.PI / 2, -Math.PI / 2 + k * TAU); ctx.stroke();
-    // Directional lance toward the player for aimed specials.
-    if (tl.aim) {
-      const a = angleTo(e.x, e.y, this.player.x, this.player.y);
-      const len = 170 + k * 170;
-      ctx.strokeStyle = withAlpha(col, 0.3 + 0.45 * k);
-      ctx.lineWidth = 3 + k * 4;
-      ctx.beginPath();
-      ctx.moveTo(e.x, e.y);
-      ctx.lineTo(e.x + Math.cos(a) * len, e.y + Math.sin(a) * len);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  // Elite markers: a crisp, non-rotating gold glow ring just outside each elite's
-  // body. Drawn after the enemy bullets (so the cue is never buried under fire)
-  // from a cached glow sprite (keyed by integer radius) — a single blit each,
-  // never a per-frame shadowBlur. Fed by the reused this._eliteFrame buffer.
-  drawEliteRings(ctx) {
-    for (const e of this._eliteFrame) {
-      // Defensive only: the buffer holds elites that were alive during the cull
-      // and rendering never kills anything, so this never fires today — but it
-      // keeps a ring from ever floating over a corpse if the draw order changes.
-      if (!e.alive) continue;
-      const rr = e.radius + 5;
-      const ring = glowSprite('elite|' + Math.round(rr), rr, 10, (g) => {
-        g.shadowColor = ELITE.ring; g.shadowBlur = 10;
-        g.strokeStyle = ELITE.ring; g.lineWidth = 2.5;
-        g.beginPath(); g.arc(0, 0, rr, 0, TAU); g.stroke();
-      });
-      if (ring) {
-        ctx.drawImage(ring.canvas, e.x - ring.off, e.y - ring.off);
-      } else {
-        ctx.save();
-        ctx.shadowColor = ELITE.ring; ctx.shadowBlur = 10;
-        ctx.strokeStyle = ELITE.ring; ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.arc(e.x, e.y, rr, 0, TAU); ctx.stroke();
-        ctx.restore();
-      }
-    }
-  }
-
-  // Thin wrapper kept for compatibility: the authoritative silhouette geometry
-  // now lives in enemyArt.enemyPath (shared by the fill and the dark outline).
-  drawShape(ctx, shape, r) {
-    enemyPath(ctx, shape, r);
-    ctx.fill();
-  }
-
-  drawHpBar(ctx, e) {
-    const w = e.radius * 2;
-    ctx.fillStyle = 'rgba(0,0,0,0.5)';
-    ctx.fillRect(e.x - w / 2, e.y - e.radius - 9, w, 4);
-    ctx.fillStyle = COLORS.danger;
-    ctx.fillRect(e.x - w / 2, e.y - e.radius - 9, w * clamp(e.hp / e.maxHp, 0, 1), 4);
-  }
-
-  drawBossBar(ctx, e) {
-    const frac = clamp(e.hp / e.maxHp, 0, 1);
-    const w = e.radius * 2.6;
-    const h = 7;
-    const x = e.x - w / 2;
-    const y = e.y - e.radius - 20;
-    // Housing with a danger-tinted border so the boss bar reads as a heavy,
-    // segmented health gauge rather than a thin enemy strip.
-    ctx.fillStyle = 'rgba(0,0,0,0.65)';
-    ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
-    // Glowing fill.
-    ctx.save();
-    ctx.shadowColor = COLORS.danger; ctx.shadowBlur = 10;
-    ctx.fillStyle = COLORS.danger;
-    ctx.fillRect(x, y, w * frac, h);
-    ctx.restore();
-    // Hot leading edge.
-    ctx.fillStyle = '#ffd0dc';
-    ctx.fillRect(x + Math.max(0, w * frac - 2), y, 2, h);
-    // Segment ticks (quarters) for an at-a-glance "phase" read.
-    ctx.fillStyle = 'rgba(6,10,22,0.85)';
-    for (let i = 1; i < 4; i++) ctx.fillRect(x + (w * i) / 4 - 1, y, 1.5, h);
-    // Bright border.
-    ctx.strokeStyle = withAlpha(COLORS.danger, 0.9);
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(x - 2, y - 2, w + 4, h + 4);
-  }
-
-  drawBullets(ctx) {
-    const bnd = this.camera.viewBounds(60);
-    ctx.globalCompositeOperation = 'lighter';
-    for (const b of this.bullets) {
-      if (b.x < bnd.minX || b.x > bnd.maxX || b.y < bnd.minY || b.y > bnd.maxY) continue;
-      const color = b.tint || (b.crit ? COLORS.gold : COLORS.player);
-      const glow = b.glow || (b.crit ? COLORS.gold : COLORS.playerGlow);
-      // A bullet's radius/crit/tint never change, so resolve its glow sprite once
-      // and cache it on the bullet — avoids rebuilding the key string every frame.
-      let spr = b._spr;
-      if (spr === undefined) {
-        spr = glowSprite('b|' + b.r + '|' + (b.crit ? 1 : 0) + '|' + color, b.r * 2.2, 12, (g) => {
-          g.fillStyle = color; g.shadowColor = glow; g.shadowBlur = 12;
-          g.beginPath(); g.ellipse(0, 0, b.r * 2.2, b.r, 0, 0, TAU); g.fill();
-        });
-        b._spr = spr;
-      }
-      ctx.save();
-      ctx.translate(b.x, b.y);
-      ctx.rotate(Math.atan2(b.vy, b.vx));
-      if (spr) {
-        ctx.drawImage(spr.canvas, -spr.off, -spr.off);
-      } else {
-        ctx.fillStyle = color; ctx.shadowColor = glow; ctx.shadowBlur = 12;
-        ctx.beginPath(); ctx.ellipse(0, 0, b.r * 2.2, b.r, 0, 0, TAU); ctx.fill();
-      }
-      ctx.restore();
-    }
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.shadowBlur = 0;
-  }
-
-  drawEnemyBullets(ctx) {
-    const bnd = this.camera.viewBounds(50);
-    // Enemy fire reads as a solid, high-contrast *danger pellet*: a dark rim, a
-    // saturated body in the firer's colour, and a white-hot core, with only a
-    // tight glow. Drawn source-over (not additive) and on top of the enemies, so
-    // incoming shots never blend into the enemy bloom the way the old additive
-    // same-colour dots did — the core/rim make them unmistakably projectiles.
-    for (const b of this.enemyBullets) {
-      if (b.x < bnd.minX || b.x > bnd.maxX || b.y < bnd.minY || b.y > bnd.maxY) continue;
-      let spr = b._spr;
-      if (spr === undefined) {
-        const r = b.r;
-        const blur = Math.max(5, r * 0.7);
-        spr = glowSprite('eb2|' + r + '|' + b.color, r + 2.5, blur, (g) => {
-          g.shadowColor = b.color; g.shadowBlur = blur;
-          g.fillStyle = 'rgba(8,2,12,0.92)';
-          g.beginPath(); g.arc(0, 0, r + 1.5, 0, TAU); g.fill();
-          g.shadowBlur = 0;
-          g.fillStyle = b.color;
-          g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fill();
-          g.fillStyle = '#ffffff';
-          g.beginPath(); g.arc(0, 0, Math.max(1.6, r * 0.42), 0, TAU); g.fill();
-        });
-        b._spr = spr;
-      }
-      if (spr) {
-        ctx.drawImage(spr.canvas, b.x - spr.off, b.y - spr.off);
-      } else {
-        ctx.fillStyle = 'rgba(8,2,12,0.92)';
-        ctx.beginPath(); ctx.arc(b.x, b.y, b.r + 1.5, 0, TAU); ctx.fill();
-        ctx.fillStyle = b.color;
-        ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath(); ctx.arc(b.x, b.y, Math.max(1.6, b.r * 0.42), 0, TAU); ctx.fill();
-      }
-    }
-    ctx.shadowBlur = 0;
-  }
-
-  drawOrbs(ctx) {
-    const bnd = this.camera.viewBounds(40);
-    const spr = glowSprite('orb', 4, 8, (g) => {
-      g.fillStyle = COLORS.xp; g.shadowColor = COLORS.xp; g.shadowBlur = 8;
-      g.beginPath(); g.arc(0, 0, 4, 0, TAU); g.fill();
-    });
-    ctx.globalCompositeOperation = 'lighter';
-    if (spr) {
-      const full = spr.canvas.width;
-      for (const o of this.orbs) {
-        if (o.x < bnd.minX || o.x > bnd.maxX || o.y < bnd.minY || o.y > bnd.maxY) continue;
-        const sc = (3 + Math.sin(o.t * 8) * 0.6) / 4; // pulse, relative to the 4px baked core
-        const d = full * sc;
-        ctx.drawImage(spr.canvas, o.x - spr.off * sc, o.y - spr.off * sc, d, d);
-      }
-    } else {
-      ctx.fillStyle = COLORS.xp; ctx.shadowColor = COLORS.xp; ctx.shadowBlur = 8;
-      for (const o of this.orbs) {
-        if (o.x < bnd.minX || o.x > bnd.maxX || o.y < bnd.minY || o.y > bnd.maxY) continue;
-        const s = 3 + Math.sin(o.t * 8) * 0.6;
-        ctx.beginPath(); ctx.arc(o.x, o.y, s, 0, TAU); ctx.fill();
-      }
-    }
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.shadowBlur = 0;
-  }
-
-  drawPickups(ctx) {
-    const bnd = this.camera.viewBounds(40);
-    for (const it of this.pickups) {
-      if (it.x < bnd.minX || it.x > bnd.maxX || it.y < bnd.minY || it.y > bnd.maxY) continue;
-      const y = it.y + Math.sin(it.bob) * 3;
-      const color = it.type === 'heal' ? COLORS.heal : it.type === 'magnet' ? COLORS.gold : COLORS.danger;
-      ctx.save();
-      ctx.translate(it.x, y);
-      ctx.shadowColor = color; ctx.shadowBlur = 14;
-      ctx.fillStyle = color;
-      ctx.beginPath(); ctx.arc(0, 0, it.r, 0, TAU); ctx.fill();
-      ctx.fillStyle = '#05060f';
-      ctx.font = 'bold 12px system-ui';
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(it.type === 'heal' ? '+' : it.type === 'magnet' ? 'M' : '☢', 0, 1);
-      ctx.restore();
-    }
-    ctx.shadowBlur = 0;
-  }
-
-  drawSingularities(ctx, layer) {
-    for (const sg of this.singularities) {
-      if (layer === 'under') {
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        const grd = ctx.createRadialGradient(sg.x, sg.y, sg.r, sg.x, sg.y, sg.pullRadius);
-        grd.addColorStop(0, 'rgba(176,107,255,0.35)');
-        grd.addColorStop(1, 'rgba(176,107,255,0)');
-        ctx.fillStyle = grd;
-        ctx.beginPath(); ctx.arc(sg.x, sg.y, sg.pullRadius, 0, TAU); ctx.fill();
-        ctx.restore();
-      } else {
-        ctx.save();
-        ctx.translate(sg.x, sg.y);
-        // accretion ring
-        ctx.rotate(sg.spin);
-        ctx.strokeStyle = 'rgba(176,107,255,0.9)';
-        ctx.lineWidth = 3;
-        ctx.shadowColor = COLORS.void; ctx.shadowBlur = 20;
-        ctx.beginPath(); ctx.ellipse(0, 0, sg.r * 2.4, sg.r * 1.1, 0, 0, TAU); ctx.stroke();
-        // core
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = '#05010f';
-        ctx.beginPath(); ctx.arc(0, 0, sg.r, 0, TAU); ctx.fill();
-        ctx.strokeStyle = '#d9b3ff'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(0, 0, sg.r, 0, TAU); ctx.stroke();
-        ctx.restore();
-      }
-    }
-  }
-
-  drawTexts(ctx) {
-    const bnd = this.camera.viewBounds(60);
-    // Collect visible popups into a reused scratch buffer and sort by size so
-    // the expensive `ctx.font` (re)parse happens once per distinct size instead
-    // of once per popup — a big win when a boss fight stacks hundreds of numbers.
-    const vis = this._textScratch || (this._textScratch = []);
-    vis.length = 0;
-    for (const t of this.texts) {
-      if (t.x < bnd.minX || t.x > bnd.maxX || t.y < bnd.minY || t.y > bnd.maxY) continue;
-      vis.push(t);
-    }
-    if (vis.length === 0) return;
-    vis.sort((a, b) => a.size - b.size);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const fonts = this._fontCache || (this._fontCache = new Map());
-    let curSize = -1;
-    for (const t of vis) {
-      if (t.size !== curSize) {
-        curSize = t.size;
-        let f = fonts.get(curSize);
-        if (f === undefined) { f = `bold ${curSize}px system-ui, sans-serif`; fonts.set(curSize, f); }
-        ctx.font = f;
-      }
-      const a = clamp(t.life / t.maxLife, 0, 1);
-      ctx.globalAlpha = a;
-      ctx.fillStyle = t.color;
-      ctx.fillText(t.text, t.x, t.y);
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  drawVignette(ctx) {
-    const w = this.viewW, h = this.viewH;
-    if (this.flash > 0) {
-      ctx.fillStyle = `rgba(255,255,255,${this.flash * 0.5})`;
-      ctx.fillRect(0, 0, w, h);
-    }
-    // low-health red pulse
-    const hpFrac = this.player.hp / this.player.stats.maxHp;
-    if (hpFrac < 0.35) {
-      const pulse = (Math.sin(performance.now() / 180) * 0.5 + 0.5) * (0.35 - hpFrac) * 2;
-      const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.3, w / 2, h / 2, Math.max(w, h) * 0.7);
-      g.addColorStop(0, 'rgba(255,0,60,0)');
-      g.addColorStop(1, `rgba(255,0,60,${0.45 * pulse})`);
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-    }
-    // bullet-time tint
-    if (this.bulletTime > 0 && this.state === 'playing') {
-      ctx.fillStyle = 'rgba(80,120,255,0.06)';
-      ctx.fillRect(0, 0, w, h);
-    }
   }
 
   getHud() {
