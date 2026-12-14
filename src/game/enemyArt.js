@@ -921,7 +921,6 @@ export function drawBossCore(ctx, r, opts) {
   }
 
   // Outer rotating energy arcs.
-  ctx.shadowColor = rg; ctx.shadowBlur = r * 0.3;
   ctx.strokeStyle = withAlpha(rg, 0.9);
   ctx.lineWidth = Math.max(2, r * 0.06);
   ctx.lineCap = 'round';
@@ -941,7 +940,6 @@ export function drawBossCore(ctx, r, opts) {
   // cycled bosses. Three short segments at ~r*1.2 (within the live ~r*1.3 reach),
   // escalating in width/brightness with tier.
   if (tier >= 2) {
-    ctx.shadowColor = tint; ctx.shadowBlur = r * 0.18;
     ctx.strokeStyle = withAlpha(tint, 0.55 + 0.35 * m);
     ctx.lineWidth = Math.max(1.5, r * (0.03 + 0.03 * m));
     const rr = r * (1.14 + 0.06 * m);

@@ -4,6 +4,11 @@ import { TAU, angleTo, dist, clamp, rand, randRange, chance } from '../engine/ut
 import { COLORS, eliteChance } from './config.js';
 import { createStatus } from './elements.js';
 
+export function telegraphProgress(tele) {
+  if (!tele || !(tele.dur > 0)) return 0;
+  return clamp(1 - Math.max(0, tele.t) / tele.dur, 0, 1);
+}
+
 // Steer an enemy toward a point at its current speed with light smoothing.
 function steerTo(e, tx, ty, dt, speedMul = 1) {
   const a = angleTo(e.x, e.y, tx, ty);

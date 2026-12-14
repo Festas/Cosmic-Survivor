@@ -43,7 +43,7 @@ const DEFAULT = {
   ownedEntitlements: [],
   equippedCosmetics: { skin: null, trail: null },
   processedTransactionIds: [],
-  settings: { muted: false, shake: true, music: true, lang: 'en' },
+  settings: { muted: false, shake: true, shakeLevel: 'full', reducedFlash: false, damageNumbers: true, projectileOpacity: 'normal', music: true, lang: 'en' },
 };
 
 function load() {
@@ -84,6 +84,9 @@ export function migrateSaveData(data) {
     },
   };
   delete migrated.shards; // legacy alias: folded into astralShards above
+  if (!data.settings?.shakeLevel) migrated.settings.shakeLevel = data.settings?.shake === false ? 'off' : 'full';
+  if (!['off', 'low', 'full'].includes(migrated.settings.shakeLevel)) migrated.settings.shakeLevel = 'full';
+  if (!['normal', 'subtle'].includes(migrated.settings.projectileOpacity)) migrated.settings.projectileOpacity = 'normal';
   // Never silently discard legacy equipped values we could not map (e.g. no matching
   // entitlement, unknown id): keep them verbatim so nothing is lost and a later
   // verified restore can re-equip. Legitimate old saves always owned what they equipped.

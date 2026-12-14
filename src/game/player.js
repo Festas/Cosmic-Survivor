@@ -5,6 +5,11 @@ import { PLAYER, WEAPON, DASH, SINGULARITY, ARENA, COLORS } from './config.js';
 import { TAU, clamp, dist, dist2, angleTo, lerpAngle, rand, chance } from '../engine/utils.js';
 import { createWeaponInst, weaponDef, cdOf } from './weapons.js';
 
+// Exponential damping is stable across frame rates and does not overshoot.
+export function smoothBank(current, target, dt) {
+  return current + (clamp(target, -1, 1) - current) * (1 - Math.exp(-8 * Math.max(0, dt)));
+}
+
 export function createStats() {
   return {
     maxHp: PLAYER.maxHp,
@@ -100,6 +105,11 @@ export class Player {
     this.upgradeCounts = {};
     this.banished = Object.create(null);
     this.thrust = 0;
+    this.bankAngle = 0;
+    this.muzzleFlash = 0;
+    this.muzzleFlashes = [];
+    this.shieldRipple = 0;
+    this.lowHpParticleT = 0;
     this.alive = true;
     // Rolling lifesteal budget: caps how much HP leeching can return per second
     // so that standing inside a huge swarm (many hits/frame) no longer out-heals
@@ -150,6 +160,7 @@ export class Player {
     this.hp -= dmg;
     this.invuln = iframes;
     this.hitFlash = 1;
+    this.shieldRipple = 1;
     world.shake(Math.min(18, 5 + dmg * 0.4));
     world.hitStopFor(0.06);
     world.audio?.play('hurt');
@@ -164,7 +175,13 @@ export class Player {
     this.syncDrones();
 
     this.invuln = Math.max(0, this.invuln - dt);
-    this.hitFlash = Math.max(0, this.hitFlash - dt * 4);
+    this.hitFlash = Math.max(0, this.hitFlash - dt * 30);
+    this.shieldRipple = Math.max(0, this.shieldRipple - dt * 3);
+    this.muzzleFlash = Math.max(0, this.muzzleFlash - dt);
+    for (let i = this.muzzleFlashes.length - 1; i >= 0; i--) {
+      this.muzzleFlashes[i].life -= dt;
+      if (this.muzzleFlashes[i].life <= 0) this.muzzleFlashes.splice(i, 1);
+    }
     this.dashCd = Math.max(0, this.dashCd - dt);
     this.fireCd = Math.max(0, this.fireCd - dt);
     // Replenish the lifesteal budget toward a small burst reserve.
@@ -197,7 +214,14 @@ export class Player {
     let mx = cmd.moveX, my = cmd.moveY;
     const ml = Math.hypot(mx, my);
     if (ml > 1) { mx /= ml; my /= ml; }
+    this.bankAngle = smoothBank(this.bankAngle, my * Math.cos(this.aimAngle) - mx * Math.sin(this.aimAngle), dt);
     this.thrust = ml > 0.1 ? Math.min(1, this.thrust + dt * 5) : Math.max(0, this.thrust - dt * 5);
+    this.lowHpParticleT -= dt;
+    if (this.alive && this.hp < s.maxHp * 0.3 && this.lowHpParticleT <= 0) {
+      this.lowHpParticleT = 0.15;
+      world.particles.spawn(this.x, this.y, '#657383', { speed: 22, life: 0.5, size: 4, drag: 0.94, budget: 500 });
+      world.particles.spawn(this.x, this.y, COLORS.danger, { speed: 50, life: 0.28, size: 1.6, shape: 'spark', budget: 500 });
+    }
 
     if (this.dashTime > 0) {
       this.dashTime -= dt;
@@ -219,12 +243,14 @@ export class Player {
       if (Math.hypot(dx, dy) < 0.1) { dx = Math.cos(this.faceAngle); dy = Math.sin(this.faceAngle); }
       const l = Math.hypot(dx, dy) || 1;
       this.dashDirX = dx / l; this.dashDirY = dy / l;
+      this.dashOriginX = this.x; this.dashOriginY = this.y;
       this.dashTime = DASH.duration;
       this.dashCd = DASH.cooldown * s.dashCooldownMul;
       this.invuln = Math.max(this.invuln, DASH.duration + 0.05);
       world.requestBulletTime(DASH.bulletTime, DASH.bulletTimeDuration);
       world.audio?.play('dash');
       world.shake(4);
+      world.impulse?.(-this.dashDirX, -this.dashDirY, 90);
       for (let i = 0; i < 10; i++) world.particles.spawn(this.x, this.y, COLORS.playerGlow, { speed: 180, life: 0.4 });
     }
 
